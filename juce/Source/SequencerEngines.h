@@ -78,15 +78,28 @@ struct VisualSnapshot
 
     int engineIndex = 0;
     float phase = 0.0f;
+    float hapaxPhaseB = 1.2f;
     float secondaryPhase = 0.0f;
     uint16_t shiftRegisterBits = 0xACE1;
+    float turingFlipFlash = 0.0f;
     int activeIndex = 0;
     int particleCount = 0;
     std::array<VisualParticle, kMaxParticles> particles {};
     std::array<float, kMaxCells> cellValues {};
     std::array<float, kMaxCells> cellFlash {};
+    std::array<float, kMaxCells> waveHeight {};
     float pendulumAngle1 = 0.0f;
     float pendulumAngle2 = 0.0f;
+    std::array<float, 6> attractorX {};
+    std::array<float, 6> attractorY {};
+    std::array<float, 4> sqPos {};
+    std::array<float, 4> sqFlash {};
+    std::array<float, 3> gearAngles { 0.0f, 0.0f, 0.0f };
+    std::array<int, 3> gearPulses { 5, 7, 11 };
+    std::array<float, 3> gearFlash { 0.0f, 0.0f, 0.0f };
+    int markovNode = 0;
+    int markovTarget = 2;
+    float markovLerp = 0.0f;
     std::array<std::array<float, 16>, 4> wallKeyFlash {};
     std::array<WallKeyboardConfig, 4> wallConfigs {};
     int wallKeyCount = 8;
@@ -189,6 +202,7 @@ public:
     /** Configures one of the 4 perimeter walls (0=Top, 1=Right, 2=Bottom, 3=Left). */
     void setWallConfig(int wallIndex, bool enabled, int octaveOffset, int orderMode) noexcept;
     void toggleWallKey(int wallIndex, int keyIndex) noexcept;
+    void setWallKeyMask(int wallIndex, uint16_t mask) noexcept;
 
 private:
     float nextRandFloat() noexcept;
@@ -230,6 +244,7 @@ private:
     uint16_t turingReg = 0xB4A9;
     float turingAngle = 0.0f;
     float turingOmega = 1.8f;
+    float turingFlipFlash = 0.0f;
 
     // Rozeta double pendulum state
     float theta1 = 1.65f, theta2 = 2.15f;
@@ -243,6 +258,7 @@ private:
     // SQ-64 4-lane ballistic runners
     std::array<float, 4> sqPos { 0.1f, 0.35f, 0.6f, 0.85f };
     std::array<float, 4> sqVel { 0.55f, -0.72f, 0.48f, -0.63f };
+    std::array<float, 4> sqFlash { 0.0f, 0.0f, 0.0f, 0.0f };
 
     // Play Chance Grid wave ripples
     std::array<float, 16> waveHeight {};
@@ -255,6 +271,7 @@ private:
     // T-1 Euclidean concentric gears
     std::array<float, 3> gearAngle { 0.0f, 0.0f, 0.0f };
     std::array<int, 3> gearPulses { 5, 7, 11 };
+    std::array<float, 3> gearFlash { 0.0f, 0.0f, 0.0f };
     int t1Step = 0;
 
     // Stochas Markov transition state

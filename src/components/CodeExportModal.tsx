@@ -6,6 +6,7 @@ import { createZipBlob } from '../engine/zipBuilder';
 import workflowYml from '../../.github/workflows/build-seq-lens.yml?raw';
 import cmakeLists from '../../juce/CMakeLists.txt?raw';
 import scaleQuantizerH from '../../juce/Source/ScaleQuantizer.h?raw';
+import chordTrackH from '../../juce/Source/ChordTrack.h?raw';
 import loopCaptureH from '../../juce/Source/LoopCaptureBuffer.h?raw';
 import seqEnginesH from '../../juce/Source/SequencerEngines.h?raw';
 import seqEnginesCpp from '../../juce/Source/SequencerEngines.cpp?raw';
@@ -38,6 +39,7 @@ const SOURCE_FILES: SourceFileItem[] = [
   { path: 'juce/Source/MidiLensComponent.h', label: 'MidiLensComponent.h', content: midiLensH },
   { path: 'juce/Source/MidiLensComponent.cpp', label: 'MidiLensComponent.cpp', content: midiLensCpp },
   { path: 'juce/Source/ScaleQuantizer.h', label: 'ScaleQuantizer.h', content: scaleQuantizerH },
+  { path: 'juce/Source/ChordTrack.h', label: 'ChordTrack.h', content: chordTrackH },
   { path: 'juce/Source/LoopCaptureBuffer.h', label: 'LoopCaptureBuffer.h', content: loopCaptureH },
 ];
 

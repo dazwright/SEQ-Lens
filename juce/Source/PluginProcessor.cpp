@@ -51,6 +51,11 @@ namespace ParamIDs {
     static constexpr const char* wallLeftOn      = "wallLeftOn";
     static constexpr const char* wallLeftOct     = "wallLeftOct";
     static constexpr const char* wallLeftOrder   = "wallLeftOrder";
+
+    // Chord Progression Follow
+    static constexpr const char* chordFollowOn   = "chordFollowOn";
+    static constexpr const char* chordGridBars   = "chordGridBars";
+    static constexpr const char* chordMatchMode  = "chordMatchMode";
 }
 
 SEQLensAudioProcessor::SEQLensAudioProcessor()
@@ -144,6 +149,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
     p.push_back(std::make_unique<juce::AudioParameterBool>(ParamIDs::wallLeftOn,      "Left Wall On",       true));
     p.push_back(std::make_unique<juce::AudioParameterInt> (ParamIDs::wallLeftOct,     "Left Wall Octave",   -2, 2, 0));
     p.push_back(std::make_unique<juce::AudioParameterChoice>(ParamIDs::wallLeftOrder, "Left Wall Order",    wallOrderChoices, 0));
+
+    // Chord Progression Follow (disabled & hidden by default)
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        ParamIDs::chordFollowOn, "Follow Chords", false));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        ParamIDs::chordGridBars, "Chord Grid Bars", juce::StringArray{ "8 Bars", "16 Bars", "32 Bars" }, 0));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        ParamIDs::chordMatchMode, "Chord Alignment", juce::StringArray{ "Follow Key", "Chord Tones" }, 0));
 
     return { p.begin(), p.end() };
 }
@@ -393,6 +406,8 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const bool syncDaw = apvts.getRawParameterValue(ParamIDs::syncToDaw)->load() > 0.5f;
     double bpm = static_cast<double>(sampleRangedParam(RangeParamSlot::TempoBpm, ParamIDs::tempoBpm));
     bool isTransportPlaying = true;
+    bool hasHostPpq = false;
+    double hostPpqBeat = 0.0;
 
     if (syncDaw)
     {
@@ -402,6 +417,11 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             {
                 if (pos->getBpm().hasValue() && *pos->getBpm() > 10.0)
                     bpm = *pos->getBpm();
+                if (pos->getPpqPosition().hasValue())
+                {
+                    hasHostPpq = true;
+                    hostPpqBeat = *pos->getPpqPosition();
+                }
                 isTransportPlaying = pos->getIsPlaying();
             }
         }
@@ -455,6 +475,14 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const double blockBeats = static_cast<double>(numSamples) / samplesPerBeat;
     const bool isMonophonic = static_cast<int>(apvts.getRawParameterValue(ParamIDs::voicingMode)->load()) == 1;
 
+    ChordTrackSnapshot chordSnap = chordTrackBuffer.read();
+    chordSnap.enabled = apvts.getRawParameterValue(ParamIDs::chordFollowOn)->load() > 0.5f;
+    const int chordBarsIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::chordGridBars)->load());
+    chordSnap.totalBars = (chordBarsIdx == 1) ? 16 : (chordBarsIdx == 2 ? 32 : 8);
+    chordSnap.chordTonesOnly = static_cast<int>(apvts.getRawParameterValue(ParamIDs::chordMatchMode)->load()) == 1;
+
+    const double chordBeatNow = hasHostPpq ? hostPpqBeat : internalBeatPosition;
+
     auto publishLookahead = [&](bool running) noexcept
     {
         LookaheadSnapshot snap {};
@@ -463,6 +491,7 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         snap.bpm = bpm;
         snap.durationBeats = durationBeats;
         snap.internalBeatPosition = internalBeatPosition;
+        snap.chordBeatPosition = chordBeatNow;
         snap.stepAccumulatorBeats = stepAccumulatorBeats;
         snap.simTimeSec = static_cast<double>(totalSamplesElapsed) / currentSampleRate;
         snap.speedMul = speedMul;
@@ -484,8 +513,10 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         snap.loopLengthBeats = loopBuffer.getLoopLengthBeats();
         if (snap.isFrozen)
             snap.frozenCount = loopBuffer.copyFrozenEvents(snap.frozenEvents.data(), LookaheadSnapshot::kMaxFrozenPreview);
+        snap.chordTrack = chordSnap;
         snap.revision = ++lookaheadRevision;
         lookaheadBuffer.publish(snap);
+        beatPositionAtomic.store(hasHostPpq ? hostPpqBeat : internalBeatPosition, std::memory_order_relaxed);
     };
 
     if (!isTransportPlaying && syncDaw)
@@ -515,7 +546,7 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             {
                 const float norm = juce::jlimit(0.0f, 1.0f, static_cast<float>(oldNote - baseOct * 12) / static_cast<float>(octSpan * 12)
                                                 + (rng.nextFloat() - 0.5f) * 0.25f);
-                return ScaleQuantizer::quantizeNormalized(norm, rootSemi, scaleType, baseOct, octSpan, noteCount);
+                return chordSnap.quantizeForBeat(norm, chordBeatNow, rootSemi, scaleType, baseOct, octSpan, noteCount);
             });
     }
     else
@@ -529,8 +560,8 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         if (trig.fired)
         {
             const int effectiveBaseOct = juce::jlimit(1, 6, baseOct + trig.octaveOffset);
-            const int midiNote = ScaleQuantizer::quantizeNormalized(
-                trig.pitchNormalized, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
+            const int midiNote = chordSnap.quantizeForBeat(
+                trig.pitchNormalized, chordBeatNow, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
 
             int velocity = baseVel;
             if (accentBinary)
@@ -575,6 +606,7 @@ void SEQLensAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
             item->setAttribute("active", paramRanges[i].active.load(std::memory_order_relaxed) ? 1 : 0);
             item->setAttribute("endNorm", static_cast<double>(paramRanges[i].endNormalized.load(std::memory_order_relaxed)));
         }
+        chordTrackBuffer.writeToXml(*xml);
         copyXmlToBinary(*xml, destData);
     }
 }
@@ -598,6 +630,7 @@ void SEQLensAudioProcessor::setStateInformation(const void* data, int sizeInByte
                     }
                 }
             }
+            chordTrackBuffer.readFromXml(*xml);
             apvts.replaceState(juce::ValueTree::fromXml(*xml));
         }
     }

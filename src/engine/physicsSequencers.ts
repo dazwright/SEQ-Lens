@@ -10,6 +10,7 @@ import {
   WallId,
 } from './types';
 import { midiToNoteName, quantizeNormalizedPitch } from './scales';
+import { resolveActiveHarmony } from './chords';
 
 export interface TrailPoint {
   x: number;
@@ -621,13 +622,23 @@ export class PhysicsSequencerEngine {
                   (this.nextRandom() - 0.5) * 0.3
               )
             );
+            const mutHarmony = resolveActiveHarmony(
+              params.chordFollowEnabled,
+              params.chords,
+              params.chordGridBars,
+              params.chordMatchMode,
+              this.beatPosition,
+              params.rootNote,
+              params.scale
+            );
             ev.midiNote = quantizeNormalizedPitch(
               norm,
-              params.rootNote,
-              params.scale,
+              mutHarmony.rootSemitone,
+              mutHarmony.scaleId,
               rBaseOct,
               rOctSpan,
-              rNoteCnt
+              rNoteCnt,
+              mutHarmony.intervals
             );
             ev.velocity = Math.max(24, Math.min(127, ev.velocity + Math.round((this.nextRandom() - 0.5) * 28)));
           }
@@ -720,13 +731,23 @@ export class PhysicsSequencerEngine {
         }
 
         const shiftedBaseOct = Math.max(1, Math.min(6, effBaseOct + (raw.octaveOffset ?? 0)));
+        const harmony = resolveActiveHarmony(
+          params.chordFollowEnabled,
+          params.chords,
+          params.chordGridBars,
+          params.chordMatchMode,
+          this.beatPosition,
+          params.rootNote,
+          params.scale
+        );
         const midiNote = quantizeNormalizedPitch(
           raw.pitchNorm,
-          params.rootNote,
-          params.scale,
+          harmony.rootSemitone,
+          harmony.scaleId,
           shiftedBaseOct,
           effOctSpan,
-          effNoteCount
+          effNoteCount,
+          harmony.intervals
         );
 
         let velocity = effVelBase;

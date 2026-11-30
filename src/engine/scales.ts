@@ -29,17 +29,19 @@ export function quantizeNormalizedPitch(
   scaleId: ScaleId,
   baseOctave: number,
   octaveSpan: number,
-  noteCountLimit: number
+  noteCountLimit: number,
+  customIntervals?: number[]
 ): number {
   const def = SCALES.find((s) => s.id === scaleId) ?? SCALES[0];
+  const activeIntervals = customIntervals && customIntervals.length > 0 ? customIntervals : def.intervals;
   const clampedBase = Math.max(1, Math.min(6, Math.round(baseOctave)));
   const clampedSpan = Math.max(1, Math.min(5, Math.round(octaveSpan)));
   const clampedLimit = Math.max(1, Math.min(16, Math.round(noteCountLimit)));
 
   const candidates: number[] = [];
   for (let oct = 0; oct < clampedSpan; oct++) {
-    for (const iv of def.intervals) {
-      const midi = (clampedBase + oct) * 12 + (rootSemitone % 12) + iv;
+    for (const iv of activeIntervals) {
+      const midi = (clampedBase + oct) * 12 + (((rootSemitone % 12) + 12) % 12) + iv;
       if (midi >= 12 && midi <= 115) {
         candidates.push(midi);
       }

@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "SequencerEngines.h"
 #include "ScaleQuantizer.h"
+#include "ChordTrack.h"
 #include "LoopCaptureBuffer.h"
 #include <array>
 #include <atomic>
@@ -44,6 +45,7 @@ struct LookaheadSnapshot
     double bpm = 118.0;
     double durationBeats = 0.25;
     double internalBeatPosition = 0.0;
+    double chordBeatPosition = 0.0;
     double stepAccumulatorBeats = 0.0;
     double simTimeSec = 0.0;
     float speedMul = 1.0f;
@@ -65,6 +67,7 @@ struct LookaheadSnapshot
     double loopLengthBeats = 8.0;
     size_t frozenCount = 0;
     std::array<CapturedNoteEvent, kMaxFrozenPreview> frozenEvents {};
+    ChordTrackSnapshot chordTrack {};
     uint64_t revision = 0;
 };
 
@@ -134,8 +137,8 @@ private:
 };
 
 /**
- * Recessed 1970s dark-glass CRT Physics & Real-Time MIDI Piano-Roll Lens + Dual Calibrated Meters.
- * Playhead is centered horizontally so played notes scroll left and upcoming notes approach from right.
+ * Recessed 1970s dark-glass CRT Physics Stage, Centered Real-Time MIDI Piano-Roll Lens,
+ * and Dual Calibrated Analog MIDI Panel Meters matching the SEQ Lens hardware preview.
  */
 class MidiLensComponent : public juce::Component,
                           private juce::Timer
@@ -153,11 +156,28 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override;
 
 private:
+    struct TrailPoint
+    {
+        float x = 0.5f;
+        float y = 0.5f;
+        float alpha = 0.0f;
+    };
+
+    static constexpr size_t kTrailLen = 20;
+
     void timerCallback() override;
+    void updatePhosphorTrails(const VisualSnapshot& snap);
     void recomputeUpcomingEvents(const LookaheadSnapshot& ctx);
+
+    void paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds, const VisualSnapshot& snap);
     void paintPhysicsStage(juce::Graphics& g, juce::Rectangle<float> area, const VisualSnapshot& snap);
+    void paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds);
     void paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> area);
-    void paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level, const juce::String& label);
+    void paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level,
+                       const juce::String& label, const juce::String& readout);
+
+    static void drawGlowOrb(juce::Graphics& g, float x, float y, float radius, juce::Colour coreColour);
+    static juce::String formatDurationLabel(double durationBeats);
 
     SequencerEngineBank& engineBank;
     MidiVisualFifo& midiFifo;
@@ -167,6 +187,7 @@ private:
     std::function<void(float, float)> impulseCallback;
 
     SequencerEngineBank lookaheadEngine;
+    LookaheadSnapshot cachedCtx {};
     std::array<MidiLensEvent, 64> history {};
     size_t historyHead = 0;
 
@@ -179,9 +200,18 @@ private:
     double displaySimTimeSec = 0.0;
     bool cachedIsPlaying = false;
 
+    // Smooth GUI-side phosphor motion trails for Vector Plane, Pendulum, Marbles, Flock & Ricochet
+    int lastTrailEngine = -1;
+    std::array<TrailPoint, kTrailLen> primaryTrail {};
+    std::array<std::array<TrailPoint, 10>, 8> multiTrails {};
+
     float smoothedVu = 0.0f;
+    float smoothedPitchNorm = 0.5f;
+    bool hasReceivedMidi = false;
     int lastMidiNote = 60;
     int lastVelocity = 0;
+    int lastRatchets = 1;
+    bool lastGlide = false;
     juce::Rectangle<float> physicsStageBounds;
 };
 

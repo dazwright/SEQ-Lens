@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Code2, Play, RotateCcw, Square } from 'lucide-react';
+import { ChevronDown, ChevronUp, Code2, Play, RotateCcw, Square } from 'lucide-react';
 import {
+  ChordBlock,
+  ChordGridBars,
+  ChordMatchMode,
   DEFAULT_PARAMS,
   DURATION_OPTIONS,
   DurationKey,
@@ -25,6 +28,7 @@ import { AnalogSynthAndMidi } from './engine/audioSynth';
 import { RotaryKnob } from './components/RotaryKnob';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { MidiLensCanvas } from './components/MidiLensCanvas';
+import { ChordTrackGrid } from './components/ChordTrackGrid';
 import { CodeExportModal } from './components/CodeExportModal';
 import { ControlTooltip } from './components/ControlTooltip';
 import {
@@ -40,6 +44,8 @@ export default function App() {
   const [vuLevel, setVuLevel] = useState(0);
   const [lastEvent, setLastEvent] = useState<MidiNoteEvent | null>(null);
   const [loopInfo, setLoopInfo] = useState({ captured: 0, progress: 0 });
+  const [playheadBeat, setPlayheadBeat] = useState(0);
+  const [chordGridExpanded, setChordGridExpanded] = useState(false);
   const [sampledValues, setSampledValues] = useState<Partial<Record<RangeableParamKey, number>>>({});
   const [showCodeModal, setShowCodeModal] = useState(false);
 
@@ -108,6 +114,37 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleChordFollow = useCallback(() => {
+    setParams((prev) => {
+      const nextEnabled = !prev.chordFollowEnabled;
+      setChordGridExpanded(nextEnabled);
+      return { ...prev, chordFollowEnabled: nextEnabled };
+    });
+  }, []);
+
+  const handleChangeChordBars = useCallback((nextBars: ChordGridBars) => {
+    setParams((prev) => {
+      const clampedChords: ChordBlock[] = [];
+      for (const ch of prev.chords) {
+        if (ch.startBar >= nextBars) continue;
+        const maxLen = nextBars - ch.startBar;
+        clampedChords.push({
+          ...ch,
+          lengthBars: Math.max(1, Math.min(ch.lengthBars, maxLen)),
+        });
+      }
+      return {
+        ...prev,
+        chordGridBars: nextBars,
+        chords: clampedChords,
+      };
+    });
+  }, []);
+
+  const handleChangeChords = useCallback((nextChords: ChordBlock[]) => {
+    setParams((prev) => ({ ...prev, chords: nextChords }));
+  }, []);
+
   useEffect(() => {
     audioRef.current?.setMasterVolume(params.masterVolume);
   }, [params.masterVolume]);
@@ -166,6 +203,7 @@ export default function App() {
         setVuLevel(level);
         const snap = eng.getSnapshot();
         setLoopInfo({ captured: snap.capturedCount, progress: snap.loopProgress01 });
+        setPlayheadBeat(snap.beatPosition);
         setSampledValues({ ...eng.getLastSampledValues() });
       }
 
@@ -492,6 +530,23 @@ export default function App() {
             </section>
           )}
 
+          {/* Expandable 8 / 16 / 32 Bar Chord Progression Grid (hidden by default until Chord Follow is selected) */}
+          {params.chordFollowEnabled && chordGridExpanded && (
+            <ChordTrackGrid
+              chords={params.chords}
+              totalBars={params.chordGridBars}
+              matchMode={params.chordMatchMode}
+              beatPosition={playheadBeat}
+              fallbackRoot={params.rootNote}
+              fallbackScale={params.scale}
+              onChangeTotalBars={handleChangeChordBars}
+              onChangeMatchMode={(m: ChordMatchMode) => updateParam('chordMatchMode', m)}
+              onChangeChords={handleChangeChords}
+              barsTooltip={ctrlTooltips.chordGridBars}
+              matchModeTooltip={ctrlTooltips.chordMatchMode}
+            />
+          )}
+
           {/* Section 1: Clock, Pitch Quantizer & Physics Dynamics */}
           <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#9da3ab]">
@@ -504,7 +559,7 @@ export default function App() {
                 </span>
               </div>
 
-              {/* Inline Scale, Root & Duration Selectors */}
+              {/* Inline Scale, Root, Duration & Chord Follow Controls */}
               <div className="flex flex-wrap items-center gap-3">
                 <ControlTooltip tooltip={ctrlTooltips.duration}>
                   <label className="flex items-center gap-1.5">
@@ -556,6 +611,40 @@ export default function App() {
                     </select>
                   </label>
                 </ControlTooltip>
+
+                <div className="flex items-center gap-1">
+                  <ControlTooltip tooltip={ctrlTooltips.chordFollow}>
+                    <button
+                      type="button"
+                      onClick={handleToggleChordFollow}
+                      className={`px-2.5 py-1 rounded-[3px] font-mono-tech text-[11px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                        params.chordFollowEnabled
+                          ? 'bg-[#1a1c1f] text-[#f3be59] border-[#b4690e] shadow-[inset_0_1px_4px_rgba(0,0,0,0.65)]'
+                          : 'bg-[#c5c9cf] hover:bg-[#d3d7dd] text-[#282b30] border-[#787e86]'
+                      }`}
+                    >
+                      {params.chordFollowEnabled
+                        ? `Chord Follow · ${params.chordGridBars}B`
+                        : 'Follow Chords'}
+                    </button>
+                  </ControlTooltip>
+
+                  {params.chordFollowEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setChordGridExpanded((v) => !v)}
+                      title={chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid'}
+                      aria-label={chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid'}
+                      className="p-1 rounded-[3px] bg-[#1a1c1f] hover:bg-[#2a2e34] text-[#f3be59] border border-[#555b63] cursor-pointer"
+                    >
+                      {chordGridExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

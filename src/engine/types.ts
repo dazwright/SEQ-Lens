@@ -21,6 +21,16 @@ export interface WallKeyboardConfig {
   activeKeys: boolean[]; // 16-key bitmask (first noteCount keys are active along the wall)
 }
 
+export type ChordGridBars = 8 | 16 | 32;
+export type ChordMatchMode = 'scale' | 'chord-tones';
+
+export interface ChordBlock {
+  id: string;
+  name: string;
+  startBar: number;
+  lengthBars: number;
+}
+
 export type ScaleId =
   | 'chromatic'
   | 'major'
@@ -215,6 +225,12 @@ export interface SeqLensParams {
   // 4-Wall Customizable Keyboard state for Ricochet Chamber
   wallKeyboards: Record<WallId, WallKeyboardConfig>;
 
+  // Chord Follow Progression Grid
+  chordFollowEnabled: boolean;
+  chordGridBars: ChordGridBars;
+  chordMatchMode: ChordMatchMode;
+  chords: ChordBlock[];
+
   // Audio Monitor
   voiceMode: SynthVoiceMode;
   masterVolume: number; // 0..1
@@ -300,6 +316,16 @@ export const DEFAULT_PARAMS: SeqLensParams = {
       activeKeys: new Array(16).fill(true),
     },
   },
+
+  chordFollowEnabled: false,
+  chordGridBars: 8,
+  chordMatchMode: 'scale',
+  chords: [
+    { id: 'ch-1', name: 'Dm', startBar: 0, lengthBars: 2 },
+    { id: 'ch-2', name: 'Bb', startBar: 2, lengthBars: 2 },
+    { id: 'ch-3', name: 'F', startBar: 4, lengthBars: 2 },
+    { id: 'ch-4', name: 'C', startBar: 6, lengthBars: 2 },
+  ],
 
   voiceMode: 'analog-poly',
   masterVolume: 0.72,

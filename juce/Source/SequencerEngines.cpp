@@ -74,6 +74,7 @@ void SequencerEngineBank::resetAll()
     turingReg = 0xB4A9;
     turingAngle = 0.0f;
     turingOmega = 2.1f;
+    turingFlipFlash = 0.0f;
 
     theta1 = 1.75f;
     theta2 = 2.30f;
@@ -82,10 +83,12 @@ void SequencerEngineBank::resetAll()
 
     sqPos = { 0.12f, 0.38f, 0.64f, 0.88f };
     sqVel = { 0.65f, -0.78f, 0.52f, -0.68f };
+    sqFlash = { 0.0f, 0.0f, 0.0f, 0.0f };
 
     hapaxPhaseA = 0.0f;
     hapaxPhaseB = 1.1f;
     gearAngle = { 0.0f, 0.4f, 0.9f };
+    gearFlash = { 0.0f, 0.0f, 0.0f };
     t1Step = 0;
 
     markovNode = 0;
@@ -142,6 +145,15 @@ void SequencerEngineBank::toggleWallKey(int wallIndex, int keyIndex) noexcept
     wallConfigs[static_cast<size_t>(wallIndex)].keyMask = static_cast<uint16_t>(prev ^ bit);
 }
 
+void SequencerEngineBank::setWallKeyMask(int wallIndex, uint16_t mask) noexcept
+{
+    if (wallIndex < 0 || wallIndex >= 4)
+        return;
+
+    wallKeyMasks[static_cast<size_t>(wallIndex)].store(mask, std::memory_order_relaxed);
+    wallConfigs[static_cast<size_t>(wallIndex)].keyMask = mask;
+}
+
 void SequencerEngineBank::setEngine(SequencerEngineType type)
 {
     if (activeEngine != type)
@@ -179,6 +191,7 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             a = std::fmod(std::fmod(a, kTwoPi) + kTwoPi, kTwoPi);
             const unsigned bitIdx = static_cast<unsigned>(a / kTwoPi * 16.0f) & 15u;
             turingReg ^= static_cast<uint16_t>(1u << bitIdx);
+            turingFlipFlash = 1.0f;
             break;
         }
 
@@ -202,6 +215,7 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             const float sign = sqVel[lane] >= 0.0f ? -1.0f : 1.0f;
             const float mag = juce::jlimit(0.48f, 1.35f, std::abs(sqVel[lane]) * 1.12f);
             sqVel[lane] = sign * mag;
+            sqFlash[lane] = 1.0f;
             break;
         }
 
@@ -222,6 +236,8 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
         case SequencerEngineType::T1Euclidean:
             gearPulses[0] = juce::jlimit(2, 13, static_cast<int>(cx * 12.0f) + 2);
             gearPulses[1] = juce::jlimit(3, 15, static_cast<int>(cy * 12.0f) + 3);
+            gearFlash[0] = 1.0f;
+            gearFlash[1] = 1.0f;
             break;
 
         case SequencerEngineType::StochasMarkov:
@@ -267,6 +283,11 @@ void SequencerEngineBank::stepPhysics(float dtSeconds, float speedScale, const P
 
     for (auto& f : gridFlash)
         f = std::max(0.0f, f - dt * 3.2f);
+    for (auto& f : sqFlash)
+        f = std::max(0.0f, f - dt * 3.4f);
+    for (auto& f : gearFlash)
+        f = std::max(0.0f, f - dt * 3.4f);
+    turingFlipFlash = std::max(0.0f, turingFlipFlash - dt * 3.4f);
     for (auto& wall : wallKeyFlash)
         for (auto& f : wall)
             f = std::max(0.0f, f - dt * 3.4f);
@@ -526,6 +547,7 @@ void SequencerEngineBank::stepSQ64(float dt, const PhysicsParameters& p)
         {
             sqVel[i] = -sqVel[i];
             sqPos[i] = juce::jlimit(0.06f, 0.94f, sqPos[i]);
+            sqFlash[i] = 1.0f;
             gridFlash[i * 4 + (sqPos[i] > 0.5f ? 3 : 0)] = 1.0f;
             collisionTriggerPending = true;
             collisionPitchNorm = juce::jlimit(0.0f, 1.0f, 0.2f * static_cast<float>(i) + (sqPos[i] > 0.5f ? 0.35f : 0.05f));
@@ -938,7 +960,10 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
                 const uint16_t lsb = turingReg & 1u;
                 uint16_t nextBit = lsb;
                 if (nextRandFloat() < params.chaos * 0.5f + params.mutationRate * 0.35f)
+                {
                     nextBit ^= 1u;
+                    turingFlipFlash = 1.0f;
+                }
                 turingReg = static_cast<uint16_t>((turingReg >> 1u) | (nextBit << 15u));
                 const uint8_t byteVal = static_cast<uint8_t>(turingReg & 0xFFu);
                 out.pitchNormalized = static_cast<float>(byteVal) / 255.0f;
@@ -1010,6 +1035,9 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
                 // Bjorklund / Bresenham Euclidean pulse test
                 bitA = (((t1Step * p0) % steps) < p0);
                 bitB = (((t1Step * p1) % steps) < p1);
+                if (bitA) gearFlash[0] = 1.0f;
+                if (bitB) gearFlash[1] = 1.0f;
+                if (bitA && bitB) gearFlash[2] = 1.0f;
                 out.pitchNormalized = std::fmod(static_cast<float>((t1Step * 3 + p0) % steps) / static_cast<float>(steps), 1.0f);
                 out.accentHint = (bitA && bitB);
                 break;
@@ -1053,15 +1081,28 @@ void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
 
     dst.engineIndex = static_cast<int>(activeEngine);
     dst.phase = hapaxPhaseA;
+    dst.hapaxPhaseB = hapaxPhaseB;
     dst.secondaryPhase = turingAngle;
     dst.shiftRegisterBits = turingReg;
+    dst.turingFlipFlash = turingFlipFlash;
     dst.activeIndex = reneLastCell >= 0 ? reneLastCell : (stepCounter % 16);
     dst.particleCount = activeBodyCount;
     dst.particles = bodies;
     dst.cellValues = gridPitch;
     dst.cellFlash = gridFlash;
+    dst.waveHeight = waveHeight;
     dst.pendulumAngle1 = theta1;
     dst.pendulumAngle2 = theta2;
+    dst.attractorX = attractorX;
+    dst.attractorY = attractorY;
+    dst.sqPos = sqPos;
+    dst.sqFlash = sqFlash;
+    dst.gearAngles = gearAngle;
+    dst.gearPulses = gearPulses;
+    dst.gearFlash = gearFlash;
+    dst.markovNode = markovNode;
+    dst.markovTarget = markovTarget;
+    dst.markovLerp = markovLerp;
     dst.wallKeyFlash = wallKeyFlash;
     dst.wallConfigs = wallConfigs;
     dst.wallKeyCount = lastWallKeyCount;

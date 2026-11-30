@@ -4,8 +4,9 @@
 #include "PluginProcessor.h"
 #include "AnalogLookAndFeel.h"
 #include "MidiLensComponent.h"
+#include "ChordTrack.h"
+#include <array>
 #include <memory>
-#include <vector>
 
 namespace dazcorp {
 
@@ -33,30 +34,61 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachment;
     };
 
+    struct WallControlGroup
+    {
+        int engineWallIndex = 0; // 0=Top, 1=Right, 2=Bottom, 3=Left
+        juce::String title;
+        bool isAmberAccent = true;
+        juce::TextButton enableButton { "ON" };
+        juce::ComboBox octaveBox;
+        juce::ComboBox orderBox;
+        juce::TextButton allKeysButton { "All" };
+        juce::TextButton triadKeysButton { "Triad" };
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> enableAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> octaveAtt;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> orderAtt;
+    };
+
     void setupKnob(LabeledKnob& target,
                    const juce::String& paramId,
                    const juce::String& title,
                    const juce::String& suffix = {},
                    int rangeSlotIndex = -1);
     void setupCombo(LabeledCombo& target, const juce::String& paramId, const juce::String& title, const juce::StringArray& items);
+    void setupWallGroup(WallControlGroup& group,
+                        int engineWallIdx,
+                        const juce::String& title,
+                        bool amberAccent,
+                        const juce::String& onParamId,
+                        const juce::String& octParamId,
+                        const juce::String& orderParamId);
     void setKnobEnabled(LabeledKnob& target, bool enabled);
     void updateControlAvailability();
     void updateContextTooltips();
+    void updateRangeSummaryButton();
+    void updateWallControlStates();
+    void clearAllParameterRanges();
 
     SEQLensAudioProcessor& processorRef;
     AnalogLookAndFeel analogLnf;
 
     MidiLensComponent lensComponent;
 
-    // Top Selector Bar
+    // Top Header Controls
     LabeledCombo engineCombo;
+    juce::TextButton clearRangesButton { "Clear Ranges" };
+
+    // Section 1 Header Inline Selectors
     LabeledCombo durationCombo;
     LabeledCombo rootCombo;
     LabeledCombo scaleCombo;
+    juce::TextButton chordFollowButton { "Follow Chords" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> chordFollowAtt;
+    ChordTrackComponent chordTrackComponent;
+
+    // Section 1: Clock, Pitch & Physics Controls
     juce::ToggleButton syncDawToggle { "DAW SYNC" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> syncDawAtt;
-
-    // Row 1: Clock, Pitch & Physics Knobs
     LabeledKnob bpmKnob;
     LabeledKnob speedKnob;
     LabeledKnob noteCountKnob;
@@ -66,17 +98,17 @@ private:
     LabeledKnob frictionKnob;
     LabeledKnob chaosKnob;
 
-    // Row 2: Articulation & Expression Knobs + Toggles
+    // Section 2 (Bottom-Left): Articulation & Expression
     LabeledKnob gateKnob;
     LabeledKnob velKnob;
     LabeledKnob velVarKnob;
     LabeledKnob ratchetProbKnob;
     LabeledKnob glideKnob;
     LabeledCombo ratchetCombo;
-    juce::ToggleButton accentToggle { "ACCENT" };
+    juce::ToggleButton accentToggle { "ACCENT MODE" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> accentAtt;
 
-    // Row 3: Evolution, Loop Capture, Boolean Logic & Voicing
+    // Section 3 (Bottom-Right): Evolution, Loop Capture, Boolean Logic & Voicing
     LabeledKnob mutationKnob;
     LabeledCombo loopBarsCombo;
     LabeledCombo logicModeCombo;
@@ -84,7 +116,22 @@ private:
     LabeledCombo voicingCombo;
     juce::ToggleButton loopFreezeToggle { "FREEZE LOOP" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopFreezeAtt;
-    juce::TextButton clearLoopButton { "CLEAR BUF" };
+    juce::TextButton clearLoopButton { "CLEAR" };
+
+    // Ricochet Chamber 4-Wall Perimeter Keyboard Customizer
+    std::array<WallControlGroup, 4> wallGroups;
+
+    // Cached panel geometry computed in resized() and painted in paint()
+    int headerDividerY = 54;
+    bool showRicochetPanel = false;
+    bool showChordPanel = false;
+    juce::Rectangle<float> ricochetPanelBounds;
+    std::array<juce::Rectangle<float>, 4> wallCardBounds;
+    juce::Rectangle<float> sec1Bounds;
+    juce::Rectangle<float> sec2Bounds;
+    juce::Rectangle<float> sec3Bounds;
+    float sec2InnerDividerY = 0.0f;
+    float sec3InnerDividerY = 0.0f;
 
     juce::TooltipWindow tooltipWindow { this, 420 };
 

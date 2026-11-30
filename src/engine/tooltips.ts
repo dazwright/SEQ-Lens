@@ -434,13 +434,42 @@ export function getSwitchAndSelectorTooltips(params: SeqLensParams) {
     root: {
       title: 'Scale Root Note',
       body: 'Transposes the harmonic key center used by the pitch quantizer.',
-      context: `Quantizing to ${rootName} ${scaleName}.`,
+      context: params.chordFollowEnabled
+        ? `Fallback key (${rootName} ${scaleName}) used on empty chord bars.`
+        : `Quantizing to ${rootName} ${scaleName}.`,
     } as TooltipSpec,
 
     scale: {
       title: 'Musical Scale Quantizer',
       body: 'Constrains all generative physics pitches to the chosen musical mode so output stays in key.',
-      context: `Active key: ${rootName} ${scaleName}.`,
+      context: params.chordFollowEnabled
+        ? `Fallback mode (${rootName} ${scaleName}) — active chord bars override key.`
+        : `Active key: ${rootName} ${scaleName}.`,
+    } as TooltipSpec,
+
+    chordFollow: {
+      title: 'Follow Chord Progression',
+      body: 'Dynamically shifts the quantizer key to match each chord on the 8, 16, or 32-bar chord grid so generated notes stay harmonically aligned.',
+      context: params.chordFollowEnabled
+        ? `ACTIVE (${params.chordGridBars} bars · ${params.chords.length} chord${params.chords.length === 1 ? '' : 's'} · ${params.chordMatchMode === 'chord-tones' ? 'Chord Tones' : 'Follow Key'}).`
+        : 'OFF: Using locked Root & Scale. Click to enable and expand the Chord Grid.',
+      tone: params.chordFollowEnabled ? 'amber' : 'default',
+    } as TooltipSpec,
+
+    chordGridBars: {
+      title: 'Chord Grid Length',
+      body: 'Sets the looping progression length to 8, 16, or 32 bars (4/4 time).',
+      context: `Current progression loops every ${params.chordGridBars} bars.`,
+    } as TooltipSpec,
+
+    chordMatchMode: {
+      title: 'Chord Harmonic Alignment',
+      body: 'Follow Key switches to the chord’s matching key/scale (e.g. Am → A Minor, G7 → G Mixolydian); Chord Tones restricts output strictly to notes inside the chord.',
+      context:
+        params.chordMatchMode === 'chord-tones'
+          ? 'CHORD TONES: Strictly plays chord tones (root, 3rd, 5th, 7th).'
+          : 'FOLLOW KEY: Switches the active key & scale to match each chord.',
+      tone: 'amber',
     } as TooltipSpec,
 
     ratchets: {

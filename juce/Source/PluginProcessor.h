@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "ScaleQuantizer.h"
+#include "ChordTrack.h"
 #include "LoopCaptureBuffer.h"
 #include "SequencerEngines.h"
 #include "MidiLensComponent.h"
@@ -90,8 +91,10 @@ public:
     SequencerEngineBank& getEngineBank() noexcept { return engineBank; }
     MidiVisualFifo& getMidiVisualFifo() noexcept { return visualFifo; }
     LookaheadStateBuffer& getLookaheadStateBuffer() noexcept { return lookaheadBuffer; }
+    ChordTrackBuffer& getChordTrackBuffer() noexcept { return chordTrackBuffer; }
     std::atomic<float>& getVuLevelAtomic() noexcept { return vuLevel; }
     std::atomic<bool>& getLoopFrozenAtomic() noexcept { return loopFrozenState; }
+    std::atomic<double>& getBeatPositionAtomic() noexcept { return beatPositionAtomic; }
 
     void setParamRange(RangeParamSlot slot, bool active, float endNormalized) noexcept;
     bool isParamRangeActive(RangeParamSlot slot) const noexcept;
@@ -123,6 +126,7 @@ private:
     LoopCaptureBuffer loopBuffer;
     MidiVisualFifo visualFifo;
     LookaheadStateBuffer lookaheadBuffer;
+    ChordTrackBuffer chordTrackBuffer;
     uint64_t lookaheadRevision = 0;
 
     juce::Random rng { 0xDA2C029 };
@@ -141,6 +145,7 @@ private:
     std::atomic<float> vuLevel { 0.0f };
     std::atomic<bool> loopFrozenState { false };
     std::atomic<bool> clearLoopRequested { false };
+    std::atomic<double> beatPositionAtomic { 0.0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SEQLensAudioProcessor)
 };

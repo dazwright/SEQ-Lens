@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { PhysicsStateSnapshot } from '../engine/physicsSequencers';
 import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, SequencerId, WallId } from '../engine/types';
 import { midiToNoteName, quantizeNormalizedPitch } from '../engine/scales';
+import { resolveActiveHarmony } from '../engine/chords';
 import { VuMeter } from './VuMeter';
 import { ControlTooltip } from './ControlTooltip';
 
@@ -187,11 +188,12 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
           />
 
           {/* Bottom Logic & Loop Readout Bar */}
-          <div className="flex items-center justify-between px-3 py-1 border-t border-[#1b2e26] bg-[#0a1410] font-mono-tech text-[10px] text-[#8bb8a6]">
-            <span>
+          <div className="flex items-center justify-between px-3 py-1 border-t border-[#1b2e26] bg-[#0a1410] font-mono-tech text-[10px] text-[#8bb8a6] gap-2">
+            <span className="truncate">
               LOGIC {params.logicMode} · GATE {params.gateType}
+              {params.chordFollowEnabled ? ` · CHORD FOLLOW (${params.chordGridBars}B)` : ''}
             </span>
-            <span>
+            <span className="shrink-0">
               {params.loopFrozen
                 ? `LOOP LOCKED (${params.loopBars} BARS)`
                 : isPlaying
@@ -694,6 +696,16 @@ function drawPhysics(
         ctx.strokeRect(cx + 1, cy + 1, sideW - 2, topH - 2);
       }
 
+      const liveHarmony = resolveActiveHarmony(
+        params.chordFollowEnabled,
+        params.chords,
+        params.chordGridBars,
+        params.chordMatchMode,
+        snap.beatPosition,
+        params.rootNote,
+        params.scale
+      );
+
       const getWallKeyNoteName = (wall: WallId, keyIdx: number): string => {
         const cfg = params.wallKeyboards[wall];
         let orderedIdx = keyIdx;
@@ -706,11 +718,12 @@ function drawPhysics(
         const shiftedOct = Math.max(1, Math.min(6, Math.round(params.baseOctave) + cfg.octaveOffset));
         const midi = quantizeNormalizedPitch(
           pitchNorm,
-          params.rootNote,
-          params.scale,
+          liveHarmony.rootSemitone,
+          liveHarmony.scaleId,
           shiftedOct,
           Math.round(params.octaveRange),
-          keyCount
+          keyCount,
+          liveHarmony.intervals
         );
         return midiToNoteName(midi);
       };

@@ -11,59 +11,104 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
                     p.getLookaheadStateBuffer(),
                     p.getVuLevelAtomic(),
                     p.getLoopFrozenAtomic(),
-                    [&p](float nx, float ny) { p.getEngineBank().injectImpulse(nx, ny); })
+                    [&p](float nx, float ny) { p.getEngineBank().injectImpulse(nx, ny); }),
+      chordTrackComponent(p.getChordTrackBuffer(), p.apvts, p.getBeatPositionAtomic())
 {
     setLookAndFeel(&analogLnf);
+    tooltipWindow.setLookAndFeel(&analogLnf);
     addAndMakeVisible(lensComponent);
 
-    setupCombo(engineCombo,   "sequencerEngine", "SEQUENCER ENGINE", SequencerEngineBank::getEngineNames());
-    setupCombo(durationCombo, "durationDiv",     "DURATION",         { "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars" });
-    setupCombo(rootCombo,     "rootNote",        "ROOT",             ScaleQuantizer::getRootNames());
-    setupCombo(scaleCombo,    "scaleType",       "SCALE",            ScaleQuantizer::getScaleNames());
+    // Top Header Controls
+    setupCombo(engineCombo,   "sequencerEngine", "SEQUENCER", SequencerEngineBank::getEngineNames());
+    engineCombo.label.setJustificationType(juce::Justification::centredRight);
 
+    clearRangesButton.getProperties().set("amberButton", true);
+    clearRangesButton.onClick = [this] { clearAllParameterRanges(); };
+    addChildComponent(clearRangesButton);
+
+    // Inline Scale, Root, Duration & Chord Follow controls (placed inside Section 1 header bar)
+    setupCombo(durationCombo, "durationDiv", "Duration", { "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars" });
+    setupCombo(rootCombo,     "rootNote",    "Root",     ScaleQuantizer::getRootNames());
+    setupCombo(scaleCombo,    "scaleType",   "Scale",    ScaleQuantizer::getScaleNames());
+    durationCombo.label.setJustificationType(juce::Justification::centredRight);
+    rootCombo.label.setJustificationType(juce::Justification::centredRight);
+    scaleCombo.label.setJustificationType(juce::Justification::centredRight);
+
+    chordFollowButton.setClickingTogglesState(true);
+    chordFollowButton.getProperties().set("darkActiveStyle", true);
+    addAndMakeVisible(chordFollowButton);
+    chordFollowAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        p.apvts, "chordFollowOn", chordFollowButton);
+
+    // Hidden by default until Follow Chords is selected
+    addChildComponent(chordTrackComponent);
+
+    // Section 1: Clock, Pitch & Physics Controls
+    syncDawToggle.getProperties().set("stackedSwitch", true);
+    syncDawToggle.getProperties().set("onText", "SYNC");
+    syncDawToggle.getProperties().set("offText", "FREE");
     addAndMakeVisible(syncDawToggle);
     syncDawAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "syncToDaw", syncDawToggle);
 
-    // Clock, Pitch & Physics (Right-drag sets random range)
-    setupKnob(bpmKnob,       "tempoBpm",        "TEMPO",     " BPM", static_cast<int>(RangeParamSlot::TempoBpm));
+    setupKnob(bpmKnob,       "tempoBpm",        "TEMPO",     " bpm", static_cast<int>(RangeParamSlot::TempoBpm));
     setupKnob(speedKnob,     "speedMult",       "SPEED",     "x",    static_cast<int>(RangeParamSlot::SpeedMult));
     setupKnob(noteCountKnob, "noteCount",       "NOTES",     {},     static_cast<int>(RangeParamSlot::NoteCount));
-    setupKnob(baseOctKnob,   "baseOctave",      "OCTAVE",    {},     static_cast<int>(RangeParamSlot::BaseOctave));
-    setupKnob(octRangeKnob,  "octaveRange",     "OCT SPAN",  {},     static_cast<int>(RangeParamSlot::OctaveRange));
+    setupKnob(baseOctKnob,   "baseOctave",      "BASE OCT",  {},     static_cast<int>(RangeParamSlot::BaseOctave));
+    setupKnob(octRangeKnob,  "octaveRange",     "OCT RANGE", {},     static_cast<int>(RangeParamSlot::OctaveRange));
     setupKnob(gravityKnob,   "physicsGravity",  "GRAVITY",   {},     static_cast<int>(RangeParamSlot::Gravity));
     setupKnob(frictionKnob,  "physicsFriction", "DAMPING",   {},     static_cast<int>(RangeParamSlot::Friction));
     setupKnob(chaosKnob,     "physicsChaos",    "CHAOS",     {},     static_cast<int>(RangeParamSlot::Chaos));
 
-    // Articulation & Expression (Right-drag sets random range)
-    setupKnob(gateKnob,        "gateLengthPct",   "GATE LEN",   "%", static_cast<int>(RangeParamSlot::GateLengthPct));
-    setupKnob(velKnob,         "velocityBase",    "VELOCITY",   {},  static_cast<int>(RangeParamSlot::VelocityBase));
-    setupKnob(velVarKnob,      "velocityVariety", "HUMANIZE",   {},  static_cast<int>(RangeParamSlot::VelocityVariety));
-    setupKnob(ratchetProbKnob, "ratchetProb",     "RATCH PROB", {},  static_cast<int>(RangeParamSlot::RatchetProb));
-    setupKnob(glideKnob,       "glideAmount",     "GLIDE",      {},  static_cast<int>(RangeParamSlot::GlideAmount));
-    setupCombo(ratchetCombo,   "ratchetCount",    "RATCHETS",   { "1x (Off)", "2x", "3x", "4x" });
+    // Section 2 (Bottom-Left): Articulation & Expression
+    setupKnob(gateKnob,        "gateLengthPct",   "GATE LEN",    "%", static_cast<int>(RangeParamSlot::GateLengthPct));
+    setupKnob(velKnob,         "velocityBase",    "VELOCITY",    {},  static_cast<int>(RangeParamSlot::VelocityBase));
+    setupKnob(velVarKnob,      "velocityVariety", "VEL VARIETY", {},  static_cast<int>(RangeParamSlot::VelocityVariety));
+    setupKnob(ratchetProbKnob, "ratchetProb",     "RATCH PROB",  {},  static_cast<int>(RangeParamSlot::RatchetProb));
+    setupKnob(glideKnob,       "glideAmount",     "GLIDE",       {},  static_cast<int>(RangeParamSlot::GlideAmount));
+    setupCombo(ratchetCombo,   "ratchetCount",    "RATCHETS",    { "1x (Off)", "2x", "3x", "4x" });
+    ratchetCombo.label.setJustificationType(juce::Justification::centredRight);
 
+    accentToggle.getProperties().set("onText", "BINARY");
+    accentToggle.getProperties().set("offText", "HUMAN");
     addAndMakeVisible(accentToggle);
     accentAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "accentMode", accentToggle);
 
-    // Evolution, Loop Capture, Logic & Voicing
+    // Section 3 (Bottom-Right): Evolution, Loop Capture, Boolean Logic & Voicing
     setupKnob(mutationKnob,    "mutationRate", "MUTATION");
-    setupCombo(loopBarsCombo,  "loopBars",     "CAPTURE",     { "1 Bar", "2 Bars", "4 Bars", "8 Bars" });
-    setupCombo(logicModeCombo, "logicMode",    "LOGIC GATE",  { "Off", "AND", "OR", "XOR" });
-    setupCombo(gateTypeCombo,  "gateType",     "GATE TYPE",   { "Single", "Multiple", "Hold" });
-    setupCombo(voicingCombo,   "voicingMode",  "VOICING",     { "Polyphonic", "Monophonic" });
+    setupCombo(loopBarsCombo,  "loopBars",     "LOOPER WINDOW", { "1 Bar", "2 Bars", "4 Bars", "8 Bars" });
+    setupCombo(logicModeCombo, "logicMode",    "LOGIC",         { "Off", "AND", "OR", "XOR" });
+    setupCombo(gateTypeCombo,  "gateType",     "GATE TYPE",     { "Single", "Multiple", "Hold" });
+    setupCombo(voicingCombo,   "voicingMode",  "VOICING",       { "Polyphonic", "Monophonic" });
 
+    loopFreezeToggle.getProperties().set("stackedSwitch", true);
+    loopFreezeToggle.getProperties().set("onText", "LOCKED");
+    loopFreezeToggle.getProperties().set("offText", "LIVE");
     addAndMakeVisible(loopFreezeToggle);
     loopFreezeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "loopFreeze", loopFreezeToggle);
 
     addAndMakeVisible(clearLoopButton);
     clearLoopButton.onClick = [this] { processorRef.triggerClearLoopCapture(); };
 
-    tooltipWindow.setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xff121619));
-    tooltipWindow.setColour(juce::TooltipWindow::textColourId, juce::Colour(0xffe6ebf2));
-    tooltipWindow.setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xff565f6a));
+    // Ricochet Chamber 4-Wall Independent Keyboards (displayed in Top, Bottom, Left, Right card order)
+    setupWallGroup(wallGroups[0], 0, "TOP WALL",    true,  "wallTopOn",    "wallTopOct",    "wallTopOrder");
+    setupWallGroup(wallGroups[1], 2, "BOTTOM WALL", true,  "wallBottomOn", "wallBottomOct", "wallBottomOrder");
+    setupWallGroup(wallGroups[2], 3, "LEFT WALL",   false, "wallLeftOn",   "wallLeftOct",   "wallLeftOrder");
+    setupWallGroup(wallGroups[3], 1, "RIGHT WALL",  false, "wallRightOn",  "wallRightOct",  "wallRightOrder");
 
-    engineCombo.box.onChange    = [this] { updateControlAvailability(); updateContextTooltips(); };
+    // Wire dynamic state updates
+    engineCombo.box.onChange = [this] {
+        updateControlAvailability();
+        updateContextTooltips();
+        resized();
+        repaint();
+    };
     syncDawToggle.onClick       = [this] { updateControlAvailability(); updateContextTooltips(); };
+    chordFollowButton.onClick   = [this] {
+        updateControlAvailability();
+        updateContextTooltips();
+        resized();
+        repaint();
+    };
     accentToggle.onClick        = [this] { updateContextTooltips(); };
     loopFreezeToggle.onClick    = [this] { updateContextTooltips(); };
     ratchetCombo.box.onChange   = [this] { updateContextTooltips(); };
@@ -71,16 +116,22 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
     gateTypeCombo.box.onChange  = [this] { updateContextTooltips(); };
     voicingCombo.box.onChange   = [this] { updateContextTooltips(); };
 
+    // Propagate custom AnalogLookAndFeel to every child, slider value box, and combo label
+    sendLookAndFeelChange();
+
     updateControlAvailability();
+    updateWallControlStates();
+    updateRangeSummaryButton();
     updateContextTooltips();
 
     setResizable(true, true);
-    setResizeLimits(920, 620, 1440, 960);
-    setSize(1060, 680);
+    setResizeLimits(980, 660, 1560, 1040);
+    setSize(1160, 740);
 }
 
 SEQLensAudioProcessorEditor::~SEQLensAudioProcessorEditor()
 {
+    tooltipWindow.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 }
 
@@ -90,11 +141,10 @@ void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
                                             const juce::String& suffix,
                                             int rangeSlotIndex)
 {
+    addAndMakeVisible(target.slider);
     target.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    target.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 16);
+    target.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 17);
     target.slider.setTextValueSuffix(suffix);
-    target.slider.setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xff1e2022));
-    target.slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
 
     if (rangeSlotIndex >= 0)
     {
@@ -104,15 +154,14 @@ void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
                                             processorRef.isParamRangeActive(slot));
         target.slider.onRangeChanged = [this, slot](bool active, float endNorm) {
             processorRef.setParamRange(slot, active, endNorm);
+            updateRangeSummaryButton();
         };
     }
 
-    addAndMakeVisible(target.slider);
-
     target.label.setText(title, juce::dontSendNotification);
     target.label.setJustificationType(juce::Justification::centred);
-    target.label.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff2c2f33));
+    target.label.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold)));
+    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff282b30));
     addAndMakeVisible(target.label);
 
     target.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
@@ -129,12 +178,52 @@ void SEQLensAudioProcessorEditor::setupCombo(LabeledCombo& target,
 
     target.label.setText(title, juce::dontSendNotification);
     target.label.setJustificationType(juce::Justification::centredLeft);
-    target.label.setFont(juce::FontOptions(10.0f, juce::Font::bold));
-    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff2c2f33));
+    target.label.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold)));
+    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff2c3035));
     addAndMakeVisible(target.label);
 
     target.attachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         processorRef.apvts, paramId, target.box);
+}
+
+void SEQLensAudioProcessorEditor::setupWallGroup(WallControlGroup& group,
+                                                 int engineWallIdx,
+                                                 const juce::String& title,
+                                                 bool amberAccent,
+                                                 const juce::String& onParamId,
+                                                 const juce::String& octParamId,
+                                                 const juce::String& orderParamId)
+{
+    group.engineWallIndex = engineWallIdx;
+    group.title = title;
+    group.isAmberAccent = amberAccent;
+
+    group.enableButton.setClickingTogglesState(true);
+    group.enableButton.getProperties().set("darkActiveStyle", true);
+    group.enableButton.onClick = [this] { updateWallControlStates(); repaint(); };
+    addChildComponent(group.enableButton);
+
+    group.octaveBox.addItemList({ "-2 Oct", "-1 Oct", "0 Oct", "+1 Oct", "+2 Oct" }, 1);
+    addChildComponent(group.octaveBox);
+
+    group.orderBox.addItemList({ "Low -> Hi", "Hi -> Low", "Center" }, 1);
+    addChildComponent(group.orderBox);
+
+    group.allKeysButton.onClick = [this, engineWallIdx] {
+        processorRef.getEngineBank().setWallKeyMask(engineWallIdx, 0xFFFFu);
+    };
+    group.triadKeysButton.onClick = [this, engineWallIdx] {
+        processorRef.getEngineBank().setWallKeyMask(engineWallIdx, 0x5555u);
+    };
+    addChildComponent(group.allKeysButton);
+    addChildComponent(group.triadKeysButton);
+
+    group.enableAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processorRef.apvts, onParamId, group.enableButton);
+    group.octaveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processorRef.apvts, octParamId, group.octaveBox);
+    group.orderAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        processorRef.apvts, orderParamId, group.orderBox);
 }
 
 void SEQLensAudioProcessorEditor::setKnobEnabled(LabeledKnob& target, bool enabled)
@@ -144,10 +233,73 @@ void SEQLensAudioProcessorEditor::setKnobEnabled(LabeledKnob& target, bool enabl
     target.label.setAlpha(enabled ? 1.0f : 0.36f);
 }
 
+void SEQLensAudioProcessorEditor::updateWallControlStates()
+{
+    for (auto& wg : wallGroups)
+    {
+        const bool on = wg.enableButton.getToggleState();
+        wg.enableButton.setButtonText(on ? "ON" : "MUTE");
+        wg.octaveBox.setEnabled(on);
+        wg.orderBox.setEnabled(on);
+        wg.allKeysButton.setEnabled(on);
+        wg.triadKeysButton.setEnabled(on);
+    }
+}
+
+void SEQLensAudioProcessorEditor::updateRangeSummaryButton()
+{
+    int activeCount = 0;
+    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
+    {
+        if (processorRef.isParamRangeActive(static_cast<RangeParamSlot>(i)))
+            ++activeCount;
+    }
+
+    const bool shouldShow = (activeCount > 0);
+    clearRangesButton.setButtonText("Clear " + juce::String(activeCount) + (activeCount == 1 ? " Range" : " Ranges"));
+    if (clearRangesButton.isVisible() != shouldShow)
+    {
+        clearRangesButton.setVisible(shouldShow);
+        resized();
+    }
+    else
+    {
+        clearRangesButton.repaint();
+    }
+}
+
+void SEQLensAudioProcessorEditor::clearAllParameterRanges()
+{
+    LabeledKnob* rangedKnobs[] = {
+        &bpmKnob, &speedKnob, &noteCountKnob, &baseOctKnob, &octRangeKnob,
+        &gravityKnob, &frictionKnob, &chaosKnob,
+        &gateKnob, &velKnob, &velVarKnob, &ratchetProbKnob, &glideKnob
+    };
+    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
+        processorRef.setParamRange(static_cast<RangeParamSlot>(i), false, 0.5f);
+    for (auto* k : rangedKnobs)
+        k->slider.setRangeEndNormalized(static_cast<float>(k->slider.valueToProportionOfLength(k->slider.getValue())), false);
+    updateRangeSummaryButton();
+}
+
 void SEQLensAudioProcessorEditor::updateControlAvailability()
 {
     const bool syncDaw = syncDawToggle.getToggleState();
     const auto engine = static_cast<SequencerEngineType>(juce::jmax(0, engineCombo.box.getSelectedItemIndex()));
+    showRicochetPanel = (engine == SequencerEngineType::RicochetChamber);
+    showChordPanel = chordFollowButton.getToggleState();
+
+    chordFollowButton.setButtonText(showChordPanel ? "Chord Follow ON" : "Follow Chords");
+    chordTrackComponent.setVisible(showChordPanel);
+
+    for (auto& wg : wallGroups)
+    {
+        wg.enableButton.setVisible(showRicochetPanel);
+        wg.octaveBox.setVisible(showRicochetPanel);
+        wg.orderBox.setVisible(showRicochetPanel);
+        wg.allKeysButton.setVisible(showRicochetPanel);
+        wg.triadKeysButton.setVisible(showRicochetPanel);
+    }
 
     setKnobEnabled(bpmKnob, !syncDaw);
 
@@ -297,21 +449,30 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             gravTip  = "Gravity: Adds downward gravitational arc pulling bouncing balls toward the bottom keyboard. Right-drag for random range.";
             fricTip  = "Damping: Controls wall bounce energy absorption. Right-drag for random range.";
             chaosTip = "Chaos: Random deflection angle on wall impacts to vary bounce trajectories. Right-drag for random range.";
-            notesTip = "Wall Keys (Notes): Number of keys arranged along each of the 4 perimeter walls (1-16). Right-drag for random range.";
+            notesTip = "Wall Keys (Notes): Number of keys arranged along each of the 4 perimeter walls (2-16). Right-drag for random range.";
             speedTip = "Speed: Controls bouncing ball travel speed across the chamber. Right-drag for random range.";
             break;
     }
 
     setComboTip(engineCombo, engTip);
+    clearRangesButton.setTooltip("Clear All Parameter Ranges: Removes every active right-click randomization arc.");
+
     setComboTip(durationCombo,
                 engine == SequencerEngineType::RicochetChamber
                     ? "Note Duration: Sets held rhythmic length for each wall-impact note (1/64 to 4 Bars)."
                     : "Note Duration: Musical step division from 1/64th plucks up to 4-bar drones.");
-    setComboTip(rootCombo, "Root Note: Transposes the tonal key center for quantized MIDI output.");
-    setComboTip(scaleCombo, "Musical Scale: Quantizes all physics pitches into the selected musical mode.");
+    setComboTip(rootCombo, showChordPanel
+        ? "Root Note (Fallback): Used on empty bars while Chord Follow is active."
+        : "Root Note: Transposes the tonal key center for quantized MIDI output.");
+    setComboTip(scaleCombo, showChordPanel
+        ? "Musical Scale (Fallback): Used on empty bars while Chord Follow is active."
+        : "Musical Scale: Quantizes all physics pitches into the selected musical mode.");
+    chordFollowButton.setTooltip(showChordPanel
+        ? "Chord Follow (ACTIVE): Sequencer notes automatically follow the 8/16/32-bar chord grid above. Click to disable and collapse the grid."
+        : "Follow Chords: Click to expand the 8/16/32-bar chord progression grid and dynamically shift the key to match each chord.");
 
     syncDawToggle.setTooltip(syncDaw
-        ? "DAW Tempo Sync (ON): Clock is locked to host DAW BPM and transport. Turn off to use the Tempo dial."
+        ? "DAW Tempo Sync (SYNC): Clock is locked to host DAW BPM and transport. Turn off to use the Tempo dial."
         : "DAW Tempo Sync (FREE): Clock runs from the internal Tempo dial independently of DAW transport.");
 
     setKnobTip(bpmKnob, syncDaw
@@ -334,8 +495,8 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
         ? "Velocity: Base MIDI loudness (Binary Accent ON boosts accented hits and softens unaccented hits). Right-drag for random range."
         : "Velocity: Base MIDI note loudness (1-127) before physics dynamics and humanization. Right-drag for random range.");
     setKnobTip(velVarKnob, accentOn
-        ? "Humanize (Velocity Variety): Turn Accent Mode off for organic velocity humanization. Right-drag for random range."
-        : "Humanize (Velocity Variety): Randomizes loudness around Base Velocity for expressive dynamics. Right-drag for random range.");
+        ? "Velocity Variety: Turn Accent Mode off for organic velocity humanization. Right-drag for random range."
+        : "Velocity Variety: Randomizes loudness around Base Velocity for expressive dynamics. Right-drag for random range.");
     setKnobTip(ratchetProbKnob, ratchetIdx == 0
         ? "Ratchet Probability: Select 2x, 3x, or 4x in Ratchets to activate burst retriggers. Right-drag for random range."
         : "Ratchet Probability: Chance that a hit subdivides into a rapid-fire burst. Right-drag for random range.");
@@ -348,7 +509,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
     setKnobTip(mutationKnob, loopFrozen
         ? "Mutation Rate: Gradually mutates pitches inside the frozen loop on each pass (0% = exact replay)."
         : "Mutation Rate: Controls how aggressively stored sequence pitches evolve across cycles.");
-    setComboTip(loopBarsCombo, "Capture Window: Sets how many bars of recent generative MIDI output are locked when Freeze Loop is engaged.");
+    setComboTip(loopBarsCombo, "Looper Window: Sets how many bars of recent generative MIDI output are locked when Freeze Loop is engaged.");
 
     const char* logicTips[4] = {
         "Boolean Logic (OFF): Physics Bit A triggers notes directly.",
@@ -373,6 +534,15 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
         ? "Freeze Loop (LOCKED): Replaying the captured loop window. Click to resume live physics generation."
         : "Freeze Loop (LIVE): Click to freeze the last captured bars into a repeatable MIDI loop.");
     clearLoopButton.setTooltip("Clear Buffer: Erases the rolling loop capture memory and resumes live generation.");
+
+    for (auto& wg : wallGroups)
+    {
+        wg.enableButton.setTooltip(wg.title + ": Mute or enable MIDI triggering when balls bounce off this wall.");
+        wg.octaveBox.setTooltip(wg.title + " Octave: Transposes this wall's keyboard from -2 to +2 octaves relative to Base Octave.");
+        wg.orderBox.setTooltip(wg.title + " Key Order: Choose ascending (Low->Hi), descending (Hi->Low), or symmetrical Center-Out pitch mapping.");
+        wg.allKeysButton.setTooltip(wg.title + " All Keys: Enable every note key along this wall.");
+        wg.triadKeysButton.setTooltip(wg.title + " Triad Mask: Enable alternating chordal scale degrees (1-3-5-7) along this wall.");
+    }
 }
 
 void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
@@ -387,100 +557,265 @@ void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
     AnalogLookAndFeel::drawBrushedSteelFaceplate(g, plate);
 
     // Corner machined chassis screws
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 14), 16.0f, 5.5f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 14), 16.0f, 5.5f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 14), static_cast<float>(plate.getBottom() - 16), 5.5f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 14), static_cast<float>(plate.getBottom() - 16), 5.5f);
+    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 13), 15.0f, 5.2f);
+    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 13), 15.0f, 5.2f);
+    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 13), static_cast<float>(plate.getBottom() - 15), 5.2f);
+    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 13), static_cast<float>(plate.getBottom() - 15), 5.2f);
 
-    // Top engraved Daz Corp / SEQ Lens nameplate
-    g.setColour(juce::Colour(0xff1e2022));
-    g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-    g.drawText("SEQ LENS", plate.getX() + 30, 10, 150, 26, juce::Justification::centredLeft);
+    // Top engraved SEQ LENS / DAZ CORP nameplate
+    g.setColour(juce::Colour(0xff1b1d20));
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 24.0f, juce::Font::bold)));
+    g.drawText("SEQ LENS", plate.getX() + 28, 12, 150, 28, juce::Justification::centredLeft);
 
-    g.setColour(juce::Colour(0xff4a4f55));
-    g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-    g.drawText("DAZ CORP", plate.getX() + 145, 16, 200, 18, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xff494e55));
+    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::bold)));
+    g.drawText("DAZ CORP", plate.getX() + 162, 19, 120, 18, juce::Justification::centredLeft);
 
-    // Engraved hairline dividers between stereo console sections
-    g.setColour(juce::Colour(0xff8e949c));
-    g.drawHorizontalLine(44, static_cast<float>(plate.getX() + 16), static_cast<float>(plate.getRight() - 16));
-    g.drawHorizontalLine(312, static_cast<float>(plate.getX() + 16), static_cast<float>(plate.getRight() - 16));
-    g.drawHorizontalLine(452, static_cast<float>(plate.getX() + 16), static_cast<float>(plate.getRight() - 16));
-    g.drawHorizontalLine(570, static_cast<float>(plate.getX() + 16), static_cast<float>(plate.getRight() - 16));
+    // Header bottom engraved divider
+    g.setColour(juce::Colour(0xff8c929a));
+    g.drawHorizontalLine(headerDividerY, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
+    g.setColour(juce::Colours::white.withAlpha(0.35f));
+    g.drawHorizontalLine(headerDividerY + 1, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
 
-    // Engraved section captions
-    g.setColour(juce::Colour(0xff3c4046));
-    g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
-    g.drawText("CLOCK, SCALE & PHYSICS DYNAMICS", plate.getX() + 20, 316, 260, 14, juce::Justification::centredLeft);
-    g.drawText("ARTICULATION & EXPRESSION", plate.getX() + 20, 456, 260, 14, juce::Justification::centredLeft);
-    g.drawText("EVOLUTION, LOOP CAPTURE & BOOLEAN LOGIC", plate.getX() + 20, 574, 340, 14, juce::Justification::centredLeft);
+    // Recessed Ricochet 4-Wall Perimeter Keyboards panel
+    if (showRicochetPanel && !ricochetPanelBounds.isEmpty())
+    {
+        AnalogLookAndFeel::drawRecessedSectionPanel(
+            g, ricochetPanelBounds,
+            "4-WALL PERIMETER KEYBOARDS",
+            "Click keys on the chamber walls above to toggle individual notes",
+            24.0f);
+
+        for (size_t i = 0; i < wallGroups.size(); ++i)
+        {
+            AnalogLookAndFeel::drawWallSubCard(
+                g, wallCardBounds[i],
+                wallGroups[i].title,
+                wallGroups[i].isAmberAccent,
+                wallGroups[i].enableButton.getToggleState());
+        }
+    }
+
+    // Section 1 Recessed Panel
+    AnalogLookAndFeel::drawRecessedSectionPanel(
+        g, sec1Bounds,
+        "CLOCK, PITCH QUANTIZER & PHYSICS DYNAMICS",
+        {},
+        30.0f);
+
+    // Section 2 Recessed Panel (Bottom-Left)
+    AnalogLookAndFeel::drawRecessedSectionPanel(
+        g, sec2Bounds,
+        "ARTICULATION & EXPRESSION",
+        {},
+        26.0f);
+
+    if (sec2InnerDividerY > 0.0f)
+    {
+        g.setColour(juce::Colour(0xff9da3ab));
+        g.drawHorizontalLine(static_cast<int>(sec2InnerDividerY), sec2Bounds.getX() + 10.0f, sec2Bounds.getRight() - 10.0f);
+    }
+
+    // Section 3 Recessed Panel (Bottom-Right)
+    AnalogLookAndFeel::drawRecessedSectionPanel(
+        g, sec3Bounds,
+        "EVOLUTION, LOOP CAPTURE & BOOLEAN LOGIC",
+        {},
+        26.0f);
+
+    if (sec3InnerDividerY > 0.0f)
+    {
+        g.setColour(juce::Colour(0xff9da3ab));
+        g.drawHorizontalLine(static_cast<int>(sec3InnerDividerY), sec3Bounds.getX() + 10.0f, sec3Bounds.getRight() - 10.0f);
+    }
 }
 
 void SEQLensAudioProcessorEditor::resized()
 {
-    const auto plate = getLocalBounds().reduced(24, 0).reduced(18, 0);
+    const auto plate = getLocalBounds().reduced(24, 0);
+    auto area = plate.reduced(18, 10);
 
-    // Top Selector Row (y: 50..94)
-    auto topBar = juce::Rectangle<int>(plate.getX(), 50, plate.getWidth(), 42);
-    auto placeCombo = [](LabeledCombo& c, juce::Rectangle<int> r) {
-        c.label.setBounds(r.removeFromTop(14));
-        c.box.setBounds(r.reduced(0, 1));
-    };
+    // 1. Top Header Bar (42px)
+    auto headerRow = area.removeFromTop(38);
+    headerDividerY = headerRow.getBottom() + 4;
+    area.removeFromTop(10);
 
-    placeCombo(engineCombo,   topBar.removeFromLeft(270)); topBar.removeFromLeft(10);
-    placeCombo(durationCombo, topBar.removeFromLeft(110)); topBar.removeFromLeft(10);
-    placeCombo(rootCombo,     topBar.removeFromLeft(76));  topBar.removeFromLeft(10);
-    placeCombo(scaleCombo,    topBar.removeFromLeft(155)); topBar.removeFromLeft(12);
-    syncDawToggle.setBounds(topBar.removeFromLeft(130).withTrimmedTop(14));
+    if (clearRangesButton.isVisible())
+    {
+        clearRangesButton.setBounds(headerRow.removeFromRight(114).reduced(0, 5));
+        headerRow.removeFromRight(8);
+    }
+    engineCombo.box.setBounds(headerRow.removeFromRight(226).reduced(0, 4));
+    headerRow.removeFromRight(6);
+    engineCombo.label.setBounds(headerRow.removeFromRight(80).reduced(0, 6));
 
-    // Real-Time Physics & MIDI Lens Window (y: 100..304)
-    lensComponent.setBounds(plate.getX(), 100, plate.getWidth(), 204);
+    // Calculate vertical heights cleanly so everything fits harmoniously
+    const int availH = area.getHeight();
+    const int gap = 10;
+    const int wallPanelH = showRicochetPanel ? 94 : 0;
+    const int chordPanelH = showChordPanel ? 124 : 0;
+    const int extraGaps = (showRicochetPanel ? 1 : 0) + (showChordPanel ? 1 : 0);
+    const bool compact = showRicochetPanel || showChordPanel;
+    const int sec1H = juce::jlimit(126, 154, static_cast<int>(availH * (compact ? 0.205f : 0.235f)));
+    const int bottomH = juce::jlimit(148, 186, static_cast<int>(availH * (compact ? 0.235f : 0.275f)));
+    const int lensH = juce::jmax(176, availH - sec1H - bottomH - wallPanelH - chordPanelH - gap * (2 + extraGaps));
 
-    // Row 1: 8 Rotary Knobs (y: 332..446)
-    auto row1 = juce::Rectangle<int>(plate.getX(), 332, plate.getWidth(), 112);
-    const int k1W = row1.getWidth() / 8;
+    // 2. Centerpiece Recessed CRT Lens Window
+    lensComponent.setBounds(area.removeFromTop(lensH));
+    area.removeFromTop(gap);
+
+    // 3. Optional Ricochet 4-Wall Customizer Panel
+    if (showRicochetPanel)
+    {
+        auto wallRect = area.removeFromTop(wallPanelH);
+        ricochetPanelBounds = wallRect.toFloat();
+        area.removeFromTop(gap);
+
+        auto cardsRow = wallRect.withTrimmedTop(27).reduced(8, 5);
+        const int cardGap = 8;
+        const int cardW = (cardsRow.getWidth() - cardGap * 3) / 4;
+        for (size_t i = 0; i < wallGroups.size(); ++i)
+        {
+            auto card = cardsRow.removeFromLeft(i == 3 ? cardsRow.getWidth() : cardW);
+            wallCardBounds[i] = card.toFloat();
+            if (i < 3)
+                cardsRow.removeFromLeft(cardGap);
+
+            auto innerCard = card.reduced(6, 4);
+            auto topRow = innerCard.removeFromTop(18);
+            wallGroups[i].enableButton.setBounds(topRow.removeFromRight(46));
+
+            innerCard.removeFromTop(4);
+            auto midRow = innerCard.removeFromTop(20);
+            const int halfW = (midRow.getWidth() - 5) / 2;
+            wallGroups[i].octaveBox.setBounds(midRow.removeFromLeft(halfW));
+            midRow.removeFromLeft(5);
+            wallGroups[i].orderBox.setBounds(midRow);
+
+            innerCard.removeFromTop(4);
+            auto botRow = innerCard;
+            const int btnW = (botRow.getWidth() - 5) / 2;
+            wallGroups[i].allKeysButton.setBounds(botRow.removeFromLeft(btnW));
+            botRow.removeFromLeft(5);
+            wallGroups[i].triadKeysButton.setBounds(botRow);
+        }
+    }
+    else
+    {
+        ricochetPanelBounds = {};
+    }
+
+    // 3b. Optional Expandable 8/16/32-Bar Chord Progression Grid
+    if (showChordPanel)
+    {
+        auto chordRect = area.removeFromTop(chordPanelH);
+        chordTrackComponent.setBounds(chordRect);
+        area.removeFromTop(gap);
+    }
+
+    // 4. Section 1: Clock, Pitch Quantizer & Physics Dynamics
+    auto sec1 = area.removeFromTop(sec1H);
+    sec1Bounds = sec1.toFloat();
+    area.removeFromTop(gap);
+
+    // Inline Duration / Root / Scale / Follow Chords in Section 1 Header Bar
+    auto sec1Header = sec1.withHeight(30).reduced(10, 3);
+    chordFollowButton.setBounds(sec1Header.removeFromRight(112));
+    sec1Header.removeFromRight(8);
+    scaleCombo.box.setBounds(sec1Header.removeFromRight(136));
+    scaleCombo.label.setBounds(sec1Header.removeFromRight(38));
+    sec1Header.removeFromRight(6);
+    rootCombo.box.setBounds(sec1Header.removeFromRight(58));
+    rootCombo.label.setBounds(sec1Header.removeFromRight(34));
+    sec1Header.removeFromRight(6);
+    durationCombo.box.setBounds(sec1Header.removeFromRight(78));
+    durationCombo.label.setBounds(sec1Header.removeFromRight(52));
+
+    // 9-Column Control Row inside Section 1
+    auto sec1Body = sec1.withTrimmedTop(34).reduced(8, 4);
+    const int colW = sec1Body.getWidth() / 9;
+
+    syncDawToggle.setBounds(sec1Body.removeFromLeft(colW).reduced(4, 10));
+
     LabeledKnob* r1Knobs[8] = {
         &bpmKnob, &speedKnob, &noteCountKnob, &baseOctKnob,
         &octRangeKnob, &gravityKnob, &frictionKnob, &chaosKnob
     };
     for (int i = 0; i < 8; ++i)
     {
-        auto cell = row1.removeFromLeft(k1W).reduced(4, 0);
-        r1Knobs[i]->label.setBounds(cell.removeFromTop(15));
+        auto cell = sec1Body.removeFromLeft(i == 7 ? sec1Body.getWidth() : colW).reduced(3, 0);
+        r1Knobs[i]->label.setBounds(cell.removeFromTop(14));
         r1Knobs[i]->slider.setBounds(cell);
     }
 
-    // Row 2: Articulation & Expression (y: 472..564)
-    auto row2 = juce::Rectangle<int>(plate.getX(), 472, plate.getWidth(), 92);
+    // 5. Bottom 2-Column Split (Section 2 Left + Section 3 Right)
+    auto bottomRow = area;
+    const int colGap = 12;
+    const int leftW = static_cast<int>((bottomRow.getWidth() - colGap) * 0.52f);
+    auto sec2 = bottomRow.removeFromLeft(leftW);
+    bottomRow.removeFromLeft(colGap);
+    auto sec3 = bottomRow;
+
+    sec2Bounds = sec2.toFloat();
+    sec3Bounds = sec3.toFloat();
+
+    // Section 2: Articulation & Expression
+    auto sec2Body = sec2.withTrimmedTop(30).reduced(8, 5);
+    auto sec2Bottom = sec2Body.removeFromBottom(36);
+    sec2InnerDividerY = static_cast<float>(sec2Bottom.getY() - 4);
+    sec2Body.removeFromBottom(6);
+
     LabeledKnob* r2Knobs[5] = { &gateKnob, &velKnob, &velVarKnob, &ratchetProbKnob, &glideKnob };
-    const int k2W = 104;
+    const int k2W = sec2Body.getWidth() / 5;
     for (int i = 0; i < 5; ++i)
     {
-        auto cell = row2.removeFromLeft(k2W).reduced(4, 0);
+        auto cell = sec2Body.removeFromLeft(i == 4 ? sec2Body.getWidth() : k2W).reduced(3, 0);
         r2Knobs[i]->label.setBounds(cell.removeFromTop(14));
         r2Knobs[i]->slider.setBounds(cell);
     }
-    row2.removeFromLeft(14);
-    placeCombo(ratchetCombo, row2.removeFromLeft(135).withHeight(44).withY(row2.getY() + 18));
-    row2.removeFromLeft(16);
-    accentToggle.setBounds(row2.removeFromLeft(120).withHeight(28).withY(row2.getY() + 30));
 
-    // Row 3: Evolution, Loop Capture, Logic & Voicing (y: 590..668)
-    auto row3 = juce::Rectangle<int>(plate.getX(), 590, plate.getWidth(), 78);
+    auto sec2Controls = sec2Bottom.reduced(4, 4);
+    ratchetCombo.label.setBounds(sec2Controls.removeFromLeft(66));
+    sec2Controls.removeFromLeft(4);
+    ratchetCombo.box.setBounds(sec2Controls.removeFromLeft(116));
+    sec2Controls.removeFromLeft(18);
+    accentToggle.setBounds(sec2Controls.removeFromLeft(155));
+
+    // Section 3: Evolution, Loop Capture & Boolean Logic
+    auto sec3Body = sec3.withTrimmedTop(30).reduced(8, 5);
+    auto sec3Bottom = sec3Body.removeFromBottom(42);
+    sec3InnerDividerY = static_cast<float>(sec3Bottom.getY() - 4);
+    sec3Body.removeFromBottom(6);
+
+    // Top half of Section 3: Mutation Knob + Looper Window + Freeze Switch + Clear Button
     {
-        auto mutCell = row3.removeFromLeft(98).reduced(4, 0);
+        auto mutCell = sec3Body.removeFromLeft(94).reduced(3, 0);
         mutationKnob.label.setBounds(mutCell.removeFromTop(14));
         mutationKnob.slider.setBounds(mutCell);
     }
-    row3.removeFromLeft(10);
-    placeCombo(loopBarsCombo,  row3.removeFromLeft(106).withHeight(44).withY(row3.getY() + 14)); row3.removeFromLeft(10);
-    placeCombo(logicModeCombo, row3.removeFromLeft(104).withHeight(44).withY(row3.getY() + 14)); row3.removeFromLeft(10);
-    placeCombo(gateTypeCombo,  row3.removeFromLeft(104).withHeight(44).withY(row3.getY() + 14)); row3.removeFromLeft(10);
-    placeCombo(voicingCombo,   row3.removeFromLeft(116).withHeight(44).withY(row3.getY() + 14)); row3.removeFromLeft(12);
+    sec3Body.removeFromLeft(8);
+    {
+        auto capCell = sec3Body.removeFromLeft(112).withSizeKeepingCentre(112, 42);
+        loopBarsCombo.label.setBounds(capCell.removeFromTop(15));
+        loopBarsCombo.box.setBounds(capCell.reduced(0, 1));
+    }
+    sec3Body.removeFromLeft(10);
+    loopFreezeToggle.setBounds(sec3Body.removeFromLeft(94).reduced(2, 6));
+    sec3Body.removeFromLeft(8);
+    clearLoopButton.setBounds(sec3Body.removeFromLeft(juce::jmin(84, sec3Body.getWidth())).withSizeKeepingCentre(juce::jmin(84, sec3Body.getWidth()), 28));
 
-    loopFreezeToggle.setBounds(row3.removeFromLeft(134).withHeight(28).withY(row3.getY() + 26));
-    row3.removeFromLeft(8);
-    clearLoopButton.setBounds(row3.removeFromLeft(96).withHeight(30).withY(row3.getY() + 25));
+    // Bottom half of Section 3: Logic, Gate Type, Voicing in 3 clean columns
+    auto placeBottomCombo = [](LabeledCombo& c, juce::Rectangle<int> r) {
+        c.label.setBounds(r.removeFromTop(14));
+        c.box.setBounds(r.reduced(0, 1));
+    };
+    const int c3Gap = 8;
+    const int c3W = (sec3Bottom.getWidth() - c3Gap * 2) / 3;
+    placeBottomCombo(logicModeCombo, sec3Bottom.removeFromLeft(c3W));
+    sec3Bottom.removeFromLeft(c3Gap);
+    placeBottomCombo(gateTypeCombo,  sec3Bottom.removeFromLeft(c3W));
+    sec3Bottom.removeFromLeft(c3Gap);
+    placeBottomCombo(voicingCombo,   sec3Bottom);
 }
 
 } // namespace dazcorp

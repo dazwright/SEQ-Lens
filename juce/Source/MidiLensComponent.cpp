@@ -4,6 +4,72 @@
 
 namespace dazcorp {
 
+namespace {
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTwoPi = 6.28318530717958647692f;
+
+juce::Font makeMono(float h, int style = juce::Font::plain)
+{
+    return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), h, style));
+}
+
+juce::Font makeSans(float h, int style = juce::Font::plain)
+{
+    return juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), h, style));
+}
+
+struct EngineMetaInfo
+{
+    const char* name;
+    const char* model;
+    const char* hint;
+};
+
+EngineMetaInfo getEngineMeta(SequencerEngineType type)
+{
+    switch (type)
+    {
+        case SequencerEngineType::ReneCartesian:
+            return { "Vector Plane", "2D Magnetic Orbit", "Click or drag to steer cursor" };
+        case SequencerEngineType::MarblesGravity:
+            return { "Galton Drop", "Gravity Pinboard", "Click or drag to drop marble" };
+        case SequencerEngineType::TuringOrbit:
+            return { "Flywheel Register", "16-Bit Rotor", "Click wheel to flip bit & spin" };
+        case SequencerEngineType::RozetaPendulum:
+            return { "Double Pendulum", "Lagrangian Arms", "Click or drag to push arms" };
+        case SequencerEngineType::WotjaDrift:
+            return { "Gravity Flock", "6 Attractor Wells", "Click or drag to pull flock" };
+        case SequencerEngineType::SQ64Kinetic:
+            return { "Ballistic Rails", "4 Kinetic Lanes", "Click a rail to reverse runner" };
+        case SequencerEngineType::PlayChanceGrid:
+            return { "Ripple Tank", "4x4 Wave Membrane", "Click or drag to strike ripples" };
+        case SequencerEngineType::HapaxVector:
+            return { "Lissajous Loom", "Harmonic Spline", "Click or drag to shift phase" };
+        case SequencerEngineType::T1Euclidean:
+            return { "Planetary Gears", "Euclidean Rings", "Click to reshape pulse rings" };
+        case SequencerEngineType::StochasMarkov:
+            return { "Markov Web", "8-Node Chance Graph", "Click a node to jump there" };
+        case SequencerEngineType::RicochetChamber:
+        default:
+            return { "Ricochet Chamber", "4-Wall Keyboard", "Click wall keys · drag inside to launch" };
+    }
+}
+
+bool engineSupportsDrag(SequencerEngineType type)
+{
+    switch (type)
+    {
+        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::StochasMarkov:
+            return false;
+        default:
+            return true;
+    }
+}
+} // namespace
+
 MidiLensComponent::MidiLensComponent(SequencerEngineBank& engineBankRef,
                                      MidiVisualFifo& midiFifoRef,
                                      LookaheadStateBuffer& lookaheadRef,
@@ -17,7 +83,109 @@ MidiLensComponent::MidiLensComponent(SequencerEngineBank& engineBankRef,
       loopFrozen(loopFrozenAtomic),
       impulseCallback(std::move(onImpulseClick))
 {
+    setMouseCursor(juce::MouseCursor::CrosshairCursor);
     startTimerHz(60);
+}
+
+juce::String MidiLensComponent::formatDurationLabel(double beats)
+{
+    if (beats <= 0.08)  return "1/64";
+    if (beats <= 0.14)  return "1/32";
+    if (beats <= 0.20)  return "1/16T";
+    if (beats <= 0.30)  return "1/16";
+    if (beats <= 0.40)  return "1/8T";
+    if (beats <= 0.65)  return "1/8";
+    if (beats <= 1.25)  return "1/4";
+    if (beats <= 2.50)  return "1/2";
+    if (beats <= 5.00)  return "1 Bar";
+    if (beats <= 10.0)  return "2 Bars";
+    return "4 Bars";
+}
+
+void MidiLensComponent::drawGlowOrb(juce::Graphics& g, float x, float y, float radius, juce::Colour coreColour)
+{
+    const float glowR = radius * 2.55f;
+    juce::ColourGradient glow(coreColour.withAlpha(0.75f), x, y,
+                              coreColour.withAlpha(0.0f), x + glowR, y, true);
+    glow.addColour(0.32, coreColour.withAlpha(0.32f));
+    g.setGradientFill(glow);
+    g.fillEllipse(x - glowR, y - glowR, glowR * 2.0f, glowR * 2.0f);
+
+    g.setColour(coreColour);
+    g.fillEllipse(x - radius, y - radius, radius * 2.0f, radius * 2.0f);
+
+    // Hot specular center
+    g.setColour(juce::Colours::white.withAlpha(0.55f));
+    const float specR = radius * 0.42f;
+    g.fillEllipse(x - radius * 0.45f, y - radius * 0.45f, specR * 2.0f, specR * 2.0f);
+}
+
+void MidiLensComponent::updatePhosphorTrails(const VisualSnapshot& snap)
+{
+    if (snap.engineIndex != lastTrailEngine)
+    {
+        lastTrailEngine = snap.engineIndex;
+        for (auto& pt : primaryTrail)
+            pt.alpha = 0.0f;
+        for (auto& tr : multiTrails)
+            for (auto& pt : tr)
+                pt.alpha = 0.0f;
+    }
+
+    const auto engine = static_cast<SequencerEngineType>(snap.engineIndex);
+
+    // Decay existing trails
+    for (auto& pt : primaryTrail)
+        pt.alpha = std::max(0.0f, pt.alpha - 0.055f);
+    for (auto& tr : multiTrails)
+        for (auto& pt : tr)
+            pt.alpha = std::max(0.0f, pt.alpha - 0.09f);
+
+    auto pushPrimary = [&](float nx, float ny) {
+        for (size_t i = 0; i + 1 < kTrailLen; ++i)
+            primaryTrail[i] = primaryTrail[i + 1];
+        primaryTrail[kTrailLen - 1] = { nx, ny, 1.0f };
+    };
+
+    auto pushMulti = [&](size_t idx, float nx, float ny) {
+        if (idx >= multiTrails.size())
+            return;
+        auto& tr = multiTrails[idx];
+        for (size_t i = 0; i + 1 < tr.size(); ++i)
+            tr[i] = tr[i + 1];
+        tr[tr.size() - 1] = { nx, ny, 1.0f };
+    };
+
+    if (engine == SequencerEngineType::ReneCartesian && snap.particleCount >= 1)
+    {
+        pushPrimary(snap.particles[0].x, snap.particles[0].y);
+    }
+    else if (engine == SequencerEngineType::RozetaPendulum)
+    {
+        const float x1 = 0.5f + 0.21f * std::sin(snap.pendulumAngle1);
+        const float y1 = 0.34f + 0.21f * std::cos(snap.pendulumAngle1);
+        const float x2 = x1 + 0.21f * std::sin(snap.pendulumAngle2);
+        const float y2 = y1 + 0.21f * std::cos(snap.pendulumAngle2);
+        pushPrimary(x2, y2);
+    }
+    else if (engine == SequencerEngineType::MarblesGravity ||
+             engine == SequencerEngineType::WotjaDrift ||
+             engine == SequencerEngineType::RicochetChamber)
+    {
+        const int count = juce::jmin(snap.particleCount, static_cast<int>(multiTrails.size()));
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& p = snap.particles[static_cast<size_t>(i)];
+            // Avoid long wrap lines when a marble respawns at top
+            auto& tr = multiTrails[static_cast<size_t>(i)];
+            if (tr.back().alpha > 0.05f && std::hypot(p.x - tr.back().x, p.y - tr.back().y) > 0.35f)
+            {
+                for (auto& pt : tr)
+                    pt.alpha = 0.0f;
+            }
+            pushMulti(static_cast<size_t>(i), p.x, p.y);
+        }
+    }
 }
 
 void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
@@ -79,7 +247,6 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
         const double dt = 1.0 / 60.0;
         const double dtBeats = dt * beatsPerSec;
 
-        // Deterministic local PRNG seeded from engine PRNG for consistent lookahead articulation
         uint32_t localRng = ctx.engineState.prngState ^ 0xA511E9B3u;
         auto nextFloat = [&localRng]() noexcept -> float {
             uint32_t x = localRng;
@@ -90,8 +257,10 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
             return static_cast<float>(localRng & 0x00FFFFFFu) / 16777216.0f;
         };
 
+        double simBeat = ctx.chordBeatPosition;
         for (double t = dt; t <= horizonSec && upcomingCount < kMaxUpcoming; t += dt)
         {
+            simBeat += dtBeats;
             lookaheadEngine.stepPhysics(static_cast<float>(dt), ctx.speedMul, ctx.phys);
             stepAccum += dtBeats * static_cast<double>(ctx.speedMul);
             const bool clockTick = (stepAccum >= ctx.durationBeats);
@@ -103,8 +272,8 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
                 continue;
 
             const int effBaseOct = juce::jlimit(1, 6, ctx.baseOct + trig.octaveOffset);
-            const int midiNote = ScaleQuantizer::quantizeNormalized(
-                trig.pitchNormalized, ctx.rootSemi, ctx.scaleType, effBaseOct, ctx.octSpan, ctx.noteCount);
+            const int midiNote = ctx.chordTrack.quantizeForBeat(
+                trig.pitchNormalized, simBeat, ctx.rootSemi, ctx.scaleType, effBaseOct, ctx.octSpan, ctx.noteCount);
 
             int velocity = ctx.baseVel;
             if (ctx.accentBinary)
@@ -143,7 +312,6 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
         }
     }
 
-    // Apply Monophonic visual choking across consecutive upcoming notes
     if (ctx.isMonophonic && upcomingCount > 1)
     {
         for (size_t i = 1; i < upcomingCount; ++i)
@@ -159,14 +327,14 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
 
 void MidiLensComponent::timerCallback()
 {
-    const auto ctx = lookaheadBuffer.read();
-    cachedBpm = ctx.bpm;
-    cachedIsPlaying = ctx.isPlaying;
+    cachedCtx = lookaheadBuffer.read();
+    cachedBpm = cachedCtx.bpm;
+    cachedIsPlaying = cachedCtx.isPlaying;
 
     MidiLensEvent ev;
     while (midiFifo.pop(ev))
     {
-        if (ctx.isMonophonic && historyHead > 0)
+        if (cachedCtx.isMonophonic && historyHead > 0)
         {
             auto& prev = history[(historyHead - 1) % history.size()];
             if (prev.active && prev.durationSeconds > prev.ageSeconds)
@@ -175,12 +343,15 @@ void MidiLensComponent::timerCallback()
 
         history[historyHead % history.size()] = ev;
         ++historyHead;
+        hasReceivedMidi = true;
         lastMidiNote = ev.midiNote;
         lastVelocity = ev.velocity;
+        lastRatchets = ev.ratchets;
+        lastGlide = ev.glide;
     }
 
     const float dt = 1.0f / 60.0f;
-    if (ctx.isPlaying)
+    if (cachedCtx.isPlaying)
     {
         displaySimTimeSec += dt;
         upcomingElapsedSec += dt;
@@ -196,15 +367,26 @@ void MidiLensComponent::timerCallback()
         }
     }
 
+    const auto snap = engineBank.getVisualSnapshot();
+    updatePhosphorTrails(snap);
+
     ++lookaheadRefreshCounter;
     if (lookaheadRefreshCounter >= 6 || upcomingCount == 0)
     {
         lookaheadRefreshCounter = 0;
-        recomputeUpcomingEvents(ctx);
+        recomputeUpcomingEvents(cachedCtx);
     }
 
-    const float targetVu = vuSource.load(std::memory_order_relaxed);
+    const float targetVu = hasReceivedMidi
+        ? juce::jlimit(0.0f, 1.0f, static_cast<float>(lastVelocity) / 127.0f)
+        : vuSource.load(std::memory_order_relaxed);
     smoothedVu += (targetVu - smoothedVu) * (targetVu > smoothedVu ? 0.35f : 0.08f);
+
+    const float targetPitch = hasReceivedMidi
+        ? juce::jlimit(0.0f, 1.0f, static_cast<float>(lastMidiNote - 24) / 72.0f)
+        : 0.5f;
+    smoothedPitchNorm += (targetPitch - smoothedPitchNorm) * 0.25f;
+
     repaint();
 }
 
@@ -269,9 +451,13 @@ void MidiLensComponent::mouseDrag(const juce::MouseEvent& e)
     if (!physicsStageBounds.contains(e.position) || !impulseCallback)
         return;
 
+    const auto eng = engineBank.getEngine();
+    if (!engineSupportsDrag(eng))
+        return;
+
     const float nx = (e.position.x - physicsStageBounds.getX()) / physicsStageBounds.getWidth();
     const float ny = (e.position.y - physicsStageBounds.getY()) / physicsStageBounds.getHeight();
-    if (engineBank.getEngine() == SequencerEngineType::RicochetChamber)
+    if (eng == SequencerEngineType::RicochetChamber)
     {
         if (nx < 0.095f || nx > 0.905f || ny < 0.145f || ny > 0.855f)
             return;
@@ -285,212 +471,754 @@ void MidiLensComponent::paint(juce::Graphics& g)
 {
     const auto full = getLocalBounds().toFloat();
 
-    // Recessed smoked CRT bezel
+    // Recessed smoked 1970s CRT chassis bezel
     g.setColour(juce::Colour(0xff101315));
     g.fillRoundedRectangle(full, 6.0f);
-    g.setColour(juce::Colour(0xff4f555e));
-    g.drawRoundedRectangle(full.reduced(0.5f), 6.0f, 1.5f);
+    g.setColour(juce::Colours::black.withAlpha(0.65f));
+    g.drawRoundedRectangle(full.reduced(1.5f), 5.0f, 1.5f);
+    g.setColour(juce::Colour(0xff525860));
+    g.drawRoundedRectangle(full.reduced(0.5f), 6.0f, 1.2f);
 
     const auto inner = full.reduced(8.0f);
-    const float vuWidth = 112.0f;
-    const float physicsWidth = (inner.getWidth() - vuWidth - 16.0f) * 0.50f;
+    const float gap = 8.0f;
+    const float vuWidth = juce::jlimit(126.0f, 158.0f, inner.getWidth() * 0.16f);
+    const float availW = inner.getWidth() - vuWidth - gap * 2.0f;
+    const float physicsPanelW = availW * 0.56f;
+    const float rollPanelW = availW - physicsPanelW;
 
-    physicsStageBounds = inner.withWidth(physicsWidth);
-    const auto rollBounds = inner.withX(physicsStageBounds.getRight() + 8.0f)
-                                 .withWidth(inner.getWidth() - physicsWidth - vuWidth - 16.0f);
-    const auto vuArea = inner.withX(rollBounds.getRight() + 8.0f).withWidth(vuWidth);
+    const auto physPanelBounds = inner.withWidth(physicsPanelW);
+    const auto rollPanelBounds = inner.withX(physPanelBounds.getRight() + gap).withWidth(rollPanelW);
+    const auto vuPanelBounds   = inner.withX(rollPanelBounds.getRight() + gap).withWidth(vuWidth);
 
     const auto snap = engineBank.getVisualSnapshot();
-    paintPhysicsStage(g, physicsStageBounds, snap);
-    paintMidiRoll(g, rollBounds);
+    paintPhysicsPanel(g, physPanelBounds, snap);
+    paintMidiRollPanel(g, rollPanelBounds);
 
-    const auto vuTop = vuArea.withHeight(vuArea.getHeight() * 0.5f - 3.0f);
-    const auto vuBot = vuArea.withY(vuTop.getBottom() + 6.0f).withHeight(vuArea.getHeight() * 0.5f - 3.0f);
-    paintAnalogVu(g, vuTop, juce::jlimit(0.0f, 1.0f, static_cast<float>(lastVelocity) / 127.0f), "MIDI VEL");
-    paintAnalogVu(g, vuBot, juce::jlimit(0.0f, 1.0f, static_cast<float>(lastMidiNote - 24) / 72.0f), "MIDI PITCH");
+    // Dual analog panel meter housing (#121417)
+    g.setColour(juce::Colour(0xff121417));
+    g.fillRoundedRectangle(vuPanelBounds, 4.0f);
+    g.setColour(juce::Colour(0xff2c3138));
+    g.drawRoundedRectangle(vuPanelBounds.reduced(0.5f), 4.0f, 1.0f);
+
+    const auto vuInner = vuPanelBounds.reduced(6.0f);
+    const float meterGap = 7.0f;
+    const float meterH = (vuInner.getHeight() - meterGap) * 0.5f;
+    const auto vuTop = vuInner.withHeight(meterH);
+    const auto vuBot = vuInner.withY(vuTop.getBottom() + meterGap).withHeight(meterH);
+
+    const juce::String velReadout = hasReceivedMidi ? (juce::String(lastVelocity) + "/127") : "0/127";
+    const juce::String pitchReadout = hasReceivedMidi
+        ? (ScaleQuantizer::midiToNoteName(lastMidiNote) + " (#" + juce::String(lastMidiNote) + ")")
+        : "---";
+
+    paintAnalogVu(g, vuTop, smoothedVu, "MIDI VEL", velReadout);
+    paintAnalogVu(g, vuBot, smoothedPitchNorm, "MIDI PITCH", pitchReadout);
+}
+
+void MidiLensComponent::paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds, const VisualSnapshot& snap)
+{
+    g.setColour(juce::Colour(0xff08100d));
+    g.fillRoundedRectangle(panelBounds, 4.0f);
+
+    const float headerH = 22.0f;
+    const float footerH = 19.0f;
+    const auto headerBounds = panelBounds.withHeight(headerH);
+    const auto footerBounds = panelBounds.withTrimmedTop(panelBounds.getHeight() - footerH);
+    physicsStageBounds = panelBounds.withTrimmedTop(headerH).withTrimmedBottom(footerH);
+
+    // Header bar (#0c1411)
+    g.setColour(juce::Colour(0xff0c1411));
+    g.fillRect(headerBounds.reduced(1.0f, 1.0f));
+    g.setColour(juce::Colour(0xff1c2b24));
+    g.drawHorizontalLine(static_cast<int>(headerBounds.getBottom()), panelBounds.getX() + 1.0f, panelBounds.getRight() - 1.0f);
+
+    const auto engine = static_cast<SequencerEngineType>(snap.engineIndex);
+    const auto meta = getEngineMeta(engine);
+
+    g.setFont(makeMono(10.5f, juce::Font::bold));
+    g.setColour(juce::Colour(0xff86efac));
+    const juce::String titleStr = juce::String(meta.name) + " · " + juce::String(meta.model);
+    g.drawText(titleStr, headerBounds.reduced(8.0f, 0.0f).withWidth(headerBounds.getWidth() * 0.56f),
+               juce::Justification::centredLeft, true);
+
+    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setColour(juce::Colour(0xff8ea69a));
+    g.drawText(meta.hint, headerBounds.reduced(8.0f, 0.0f).withTrimmedLeft(headerBounds.getWidth() * 0.50f),
+               juce::Justification::centredRight, true);
+
+    // Main phosphor physics stage
+    {
+        juce::Graphics::ScopedSaveState clipState(g);
+        g.reduceClipRegion(physicsStageBounds.toNearestInt());
+        paintPhysicsStage(g, physicsStageBounds, snap);
+    }
+
+    // Footer bar (#0c1411)
+    g.setColour(juce::Colour(0xff0c1411));
+    g.fillRect(footerBounds.reduced(1.0f, 1.0f));
+    g.setColour(juce::Colour(0xff1c2b24));
+    g.drawHorizontalLine(static_cast<int>(footerBounds.getY()), panelBounds.getX() + 1.0f, panelBounds.getRight() - 1.0f);
+
+    const char* logicNames[4] = { "OFF", "AND", "OR", "XOR" };
+    const char* gateNames[3]  = { "SINGLE", "MULTIPLE", "HOLD" };
+    const int lIdx = juce::jlimit(0, 3, static_cast<int>(cachedCtx.phys.logicMode));
+    const int gIdx = juce::jlimit(0, 2, static_cast<int>(cachedCtx.phys.gateType));
+
+    const juce::String leftFooter = "LOGIC " + juce::String(logicNames[lIdx])
+                                  + " · GATE " + juce::String(gateNames[gIdx])
+                                  + " · " + (cachedCtx.isMonophonic ? "MONO" : "POLY");
+    const bool frozen = loopFrozen.load(std::memory_order_relaxed);
+    const juce::String rightFooter = frozen ? "LOOP LOCKED" : "LIVE PHYSICS STREAM";
+
+    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setColour(juce::Colour(0xff87a598));
+    g.drawText(leftFooter, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredLeft, true);
+
+    g.setFont(makeMono(9.2f, juce::Font::bold));
+    g.setColour(frozen ? juce::Colour(0xff60a5fa) : juce::Colour(0xff5eead4));
+    g.drawText(rightFooter, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredRight, true);
+
+    // Outer panel border
+    g.setColour(juce::Colour(0xff24342d));
+    g.drawRoundedRectangle(panelBounds.reduced(0.5f), 4.0f, 1.0f);
 }
 
 void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<float> area, const VisualSnapshot& snap)
 {
-    g.setColour(juce::Colour(0xff0b1210));
-    g.fillRoundedRectangle(area, 4.0f);
+    const float ox = area.getX();
+    const float oy = area.getY();
+    const float w  = area.getWidth();
+    const float h  = area.getHeight();
 
-    // Subtle CRT graticule grid
-    g.setColour(juce::Colour(0xff1e3b30).withAlpha(0.45f));
-    for (int i = 1; i < 4; ++i)
-    {
-        const float gx = area.getX() + area.getWidth() * (static_cast<float>(i) / 4.0f);
-        const float gy = area.getY() + area.getHeight() * (static_cast<float>(i) / 4.0f);
-        g.drawVerticalLine(static_cast<int>(gx), area.getY(), area.getBottom());
-        g.drawHorizontalLine(static_cast<int>(gy), area.getX(), area.getRight());
-    }
+    // Phosphor dark green-black CRT base
+    g.setColour(juce::Colour(0xff07100c));
+    g.fillRect(area);
+
+    // Subtle 8x4 CRT calibration graticule
+    g.setColour(juce::Colour(0xff2a5c48).withAlpha(0.28f));
+    for (int i = 1; i < 8; ++i)
+        g.drawVerticalLine(static_cast<int>(ox + w * (static_cast<float>(i) / 8.0f)), oy, oy + h);
+    for (int j = 1; j < 4; ++j)
+        g.drawHorizontalLine(static_cast<int>(oy + h * (static_cast<float>(j) / 4.0f)), ox, ox + w);
 
     const auto engine = static_cast<SequencerEngineType>(snap.engineIndex);
 
-    // Draw 4x4 illuminated cells for grid-based engines
-    if (engine == SequencerEngineType::ReneCartesian || engine == SequencerEngineType::PlayChanceGrid)
+    switch (engine)
     {
-        const float cw = area.getWidth() / 4.0f;
-        const float ch = area.getHeight() / 4.0f;
-        for (int i = 0; i < 16; ++i)
+        case SequencerEngineType::ReneCartesian:
         {
-            const int r = i / 4;
-            const int c = i % 4;
-            const float flash = snap.cellFlash[static_cast<size_t>(i)];
-            if (flash > 0.02f)
+            const float cw = w * 0.25f;
+            const float ch = h * 0.25f;
+            for (int i = 0; i < 16; ++i)
             {
-                g.setColour(juce::Colour(0xfff3a83b).withAlpha(flash * 0.35f));
-                g.fillRect(area.getX() + c * cw + 2.0f, area.getY() + r * ch + 2.0f, cw - 4.0f, ch - 4.0f);
+                const int r = i / 4;
+                const int c = i % 4;
+                const float cx = ox + static_cast<float>(c) * cw;
+                const float cy = oy + static_cast<float>(r) * ch;
+                const float flash = snap.cellFlash[static_cast<size_t>(i)];
+
+                g.setColour(juce::Colour(0xfff5a623).withAlpha(0.04f + flash * 0.36f));
+                g.fillRect(cx + 3.0f, cy + 3.0f, cw - 6.0f, ch - 6.0f);
+
+                g.setColour(flash > 0.1f ? juce::Colour(0xfffbbf24).withAlpha(0.72f)
+                                         : juce::Colour(0xff3e8066).withAlpha(0.32f));
+                g.drawRect(cx + 3.0f, cy + 3.0f, cw - 6.0f, ch - 6.0f, 1.0f);
+
+                // Pitch bar inside each matrix cell
+                const float pv = juce::jlimit(0.05f, 1.0f, snap.cellValues[static_cast<size_t>(i)]);
+                g.setColour(juce::Colour(0xff5eead4).withAlpha(0.30f + flash * 0.45f));
+                g.fillRect(cx + 8.0f, cy + ch - 9.0f, (cw - 16.0f) * pv, 3.0f);
             }
-        }
-    }
 
-    // Draw pendulum arms for Double Pendulum
-    if (engine == SequencerEngineType::RozetaPendulum && snap.particleCount >= 2)
-    {
-        const float px = area.getX() + area.getWidth() * 0.5f;
-        const float py = area.getY() + area.getHeight() * 0.36f;
-        const float x1 = area.getX() + snap.particles[0].x * area.getWidth();
-        const float y1 = area.getY() + snap.particles[0].y * area.getHeight();
-        const float x2 = area.getX() + snap.particles[1].x * area.getWidth();
-        const float y2 = area.getY() + snap.particles[1].y * area.getHeight();
+            // Decaying phosphor momentum trail
+            for (size_t i = 1; i < kTrailLen; ++i)
+            {
+                const auto& p0 = primaryTrail[i - 1];
+                const auto& p1 = primaryTrail[i];
+                if (p0.alpha > 0.02f && p1.alpha > 0.02f)
+                {
+                    g.setColour(juce::Colour(0xfffbbf24).withAlpha(p1.alpha * 0.68f));
+                    g.drawLine(ox + p0.x * w, oy + p0.y * h,
+                               ox + p1.x * w, oy + p1.y * h, 1.0f + p1.alpha * 1.8f);
+                }
+            }
 
-        g.setColour(juce::Colour(0xfff2b24c).withAlpha(0.75f));
-        g.drawLine(px, py, x1, y1, 2.0f);
-        g.drawLine(x1, y1, x2, y2, 2.0f);
-    }
-
-    // Draw connecting edges for Markov Web
-    if (engine == SequencerEngineType::StochasMarkov && snap.particleCount >= 8)
-    {
-        g.setColour(juce::Colour(0xff3c7e65).withAlpha(0.45f));
-        for (int i = 0; i < 8; ++i)
-        {
-            const auto& a = snap.particles[static_cast<size_t>(i)];
-            const auto& b = snap.particles[static_cast<size_t>((i + 1) % 8)];
-            g.drawLine(area.getX() + a.x * area.getWidth(), area.getY() + a.y * area.getHeight(),
-                       area.getX() + b.x * area.getWidth(), area.getY() + b.y * area.getHeight(), 1.2f);
-        }
-    }
-
-    // Draw 4-sided customizable perimeter keyboards for Ricochet Chamber
-    if (engine == SequencerEngineType::RicochetChamber)
-    {
-        const float sideW = area.getWidth() * 0.095f;
-        const float topH = area.getHeight() * 0.145f;
-        const float innerX = area.getX() + sideW;
-        const float innerY = area.getY() + topH;
-        const float innerW = area.getWidth() - sideW * 2.0f;
-        const float innerH = area.getHeight() - topH * 2.0f;
-        const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
-
-        auto drawKeyRect = [&](juce::Rectangle<float> r, int wallIdx, int keyIdx)
-        {
-            const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
-            const bool keyOn = ((cfg.keyMask >> static_cast<unsigned>(keyIdx)) & 1u) != 0u;
-            const float flash = snap.wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)];
-
-            if (!cfg.enabled)
-                g.setColour(juce::Colour(0xff14191c));
-            else if (!keyOn)
-                g.setColour(juce::Colour(0xff161d1b));
-            else if (flash > 0.04f)
-                g.setColour(juce::Colour(0xff2c3d36).interpolatedWith(juce::Colour(0xfff59e0b), flash));
-            else
-                g.setColour(juce::Colour(0xff1d312a));
-
-            g.fillRoundedRectangle(r.reduced(1.0f), 2.0f);
-            g.setColour((cfg.enabled && keyOn)
-                            ? juce::Colour(0xff52d1a0).withAlpha(0.45f + flash * 0.55f)
-                            : juce::Colour(0xff2a3338));
-            g.drawRoundedRectangle(r.reduced(1.0f), 2.0f, flash > 0.1f ? 1.4f : 0.8f);
-        };
-
-        const float hStep = innerW / static_cast<float>(keyCount);
-        const float vStep = innerH / static_cast<float>(keyCount);
-        for (int k = 0; k < keyCount; ++k)
-        {
-            // Top wall (0)
-            drawKeyRect({ innerX + static_cast<float>(k) * hStep, area.getY() + 1.0f, hStep, topH - 2.0f }, 0, k);
-            // Bottom wall (2)
-            drawKeyRect({ innerX + static_cast<float>(k) * hStep, innerY + innerH + 1.0f, hStep, topH - 2.0f }, 2, k);
-            // Left wall (3): k=0 at bottom, k=keyCount-1 at top
-            const float vy = innerY + innerH - static_cast<float>(k + 1) * vStep;
-            drawKeyRect({ area.getX() + 1.0f, vy, sideW - 2.0f, vStep }, 3, k);
-            // Right wall (1): k=0 at bottom, k=keyCount-1 at top
-            drawKeyRect({ innerX + innerW + 1.0f, vy, sideW - 2.0f, vStep }, 1, k);
+            if (snap.particleCount >= 1)
+                drawGlowOrb(g, ox + snap.particles[0].x * w, oy + snap.particles[0].y * h, 8.0f, juce::Colour(0xfffbbf24));
+            break;
         }
 
-        // Inner chamber frame
-        g.setColour(juce::Colour(0xff3c5e50).withAlpha(0.7f));
-        g.drawRect(innerX, innerY, innerW, innerH, 1.0f);
-    }
+        case SequencerEngineType::MarblesGravity:
+        {
+            // 4 staggered rows of machined Galton pins
+            for (int row = 0; row < 4; ++row)
+            {
+                const float py = oy + (0.22f + static_cast<float>(row) * 0.18f) * h;
+                const int pegs = 4 + (row % 2);
+                for (int col = 0; col < pegs; ++col)
+                {
+                    const float px = ox + ((static_cast<float>(col) + 0.5f) / static_cast<float>(pegs)) * w;
+                    g.setColour(juce::Colour(0xff8fa399));
+                    g.fillEllipse(px - 3.8f, py - 3.8f, 7.6f, 7.6f);
+                    g.setColour(juce::Colours::white.withAlpha(0.32f));
+                    g.drawEllipse(px - 3.8f, py - 3.8f, 7.6f, 7.6f, 0.9f);
+                }
+            }
 
-    // Draw active physics bodies
-    for (int i = 0; i < snap.particleCount && i < static_cast<int>(VisualSnapshot::kMaxParticles); ++i)
+            // 16 bottom collector bins with flash animation
+            const float binW = w / 16.0f;
+            for (int i = 0; i < 16; ++i)
+            {
+                const float fl = snap.cellFlash[static_cast<size_t>(i)];
+                const float bh = 14.0f + fl * 12.0f;
+                g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.14f + fl * 0.72f));
+                g.fillRect(ox + static_cast<float>(i) * binW + 1.0f, oy + h - bh - 1.0f, binW - 2.0f, bh);
+                g.setColour(juce::Colour(0xfffbbf24).withAlpha(0.22f + fl * 0.6f));
+                g.drawRect(ox + static_cast<float>(i) * binW + 1.0f, oy + h - bh - 1.0f, binW - 2.0f, bh, 0.8f);
+            }
+
+            // Falling glowing marbles + phosphor trails
+            const int count = juce::jmin(snap.particleCount, 6);
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& tr = multiTrails[static_cast<size_t>(i)];
+                for (size_t k = 1; k < tr.size(); ++k)
+                {
+                    if (tr[k - 1].alpha > 0.04f && tr[k].alpha > 0.04f)
+                    {
+                        g.setColour(juce::Colour(0xfffbbf24).withAlpha(tr[k].alpha * 0.42f));
+                        g.drawLine(ox + tr[k - 1].x * w, oy + tr[k - 1].y * h,
+                                   ox + tr[k].x * w, oy + tr[k].y * h, 1.8f);
+                    }
+                }
+                const auto& p = snap.particles[static_cast<size_t>(i)];
+                drawGlowOrb(g, ox + p.x * w, oy + p.y * h, 5.5f,
+                            p.energy > 0.7f ? juce::Colour(0xfffde047) : juce::Colour(0xfff59e0b));
+            }
+            break;
+        }
+
+        case SequencerEngineType::TuringOrbit:
+        {
+            const float cx = ox + w * 0.5f;
+            const float cy = oy + h * 0.5f;
+            const float outerR = juce::jmin(w, h) * 0.39f;
+            const float innerR = outerR * 0.62f;
+
+            // Dual concentric orbital tracks
+            g.setColour(juce::Colour(0xff5eead4).withAlpha(0.24f));
+            g.drawEllipse(cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f, 1.4f);
+            g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f, 1.4f);
+
+            // Fixed 12-o'clock amber magnetic read head
+            g.setColour(juce::Colour(0xfff59e0b));
+            g.drawLine(cx, cy - outerR - 11.0f, cx, cy - innerR + 8.0f, 2.2f);
+            juce::Path headTri;
+            headTri.addTriangle(cx - 4.5f, cy - outerR - 11.0f, cx + 4.5f, cy - outerR - 11.0f, cx, cy - outerR - 5.0f);
+            g.fillPath(headTri);
+
+            // 16 shift-register bit spokes and glowing orbs
+            for (int i = 0; i < 16; ++i)
+            {
+                const float a = snap.secondaryPhase + static_cast<float>(i) * (kTwoPi / 16.0f);
+                const bool on = ((snap.shiftRegisterBits >> static_cast<unsigned>(i)) & 1u) != 0u;
+                const float r = on ? outerR : innerR;
+                const float px = cx + std::cos(a) * r;
+                const float py = cy + std::sin(a) * r;
+
+                g.setColour(on ? juce::Colour(0xfff59e0b).withAlpha(0.36f)
+                               : juce::Colour(0xff41735f).withAlpha(0.22f));
+                g.drawLine(cx, cy, px, py, 1.1f);
+                drawGlowOrb(g, px, py, on ? 5.6f : 3.2f, on ? juce::Colour(0xfffbbf24) : juce::Colour(0xff34d399));
+            }
+
+            // Center dark register readout hub
+            const float hubR = 23.0f;
+            g.setColour(juce::Colour(0xff07100c));
+            g.fillEllipse(cx - hubR, cy - hubR, hubR * 2.0f, hubR * 2.0f);
+            g.setColour(snap.turingFlipFlash > 0.15f ? juce::Colour(0xfffbbf24) : juce::Colour(0xff3d705c));
+            g.drawEllipse(cx - hubR, cy - hubR, hubR * 2.0f, hubR * 2.0f, 1.5f);
+
+            const juce::String hexStr = "0x" + juce::String::toHexString(static_cast<int>(snap.shiftRegisterBits)).toUpperCase().paddedLeft('0', 4);
+            g.setColour(juce::Colour(0xfffcd34d));
+            g.setFont(makeMono(9.5f, juce::Font::bold));
+            g.drawText(hexStr, juce::Rectangle<float>(cx - hubR, cy - 7.0f, hubR * 2.0f, 14.0f), juce::Justification::centred);
+            break;
+        }
+
+        case SequencerEngineType::RozetaPendulum:
+        {
+            const float px = ox + w * 0.5f;
+            const float py = oy + h * 0.34f;
+            const float armLen = juce::jmin(w, h) * 0.28f;
+            const float x1 = px + armLen * std::sin(snap.pendulumAngle1);
+            const float y1 = py + armLen * std::cos(snap.pendulumAngle1);
+            const float x2 = x1 + armLen * std::sin(snap.pendulumAngle2);
+            const float y2 = y1 + armLen * std::cos(snap.pendulumAngle2);
+
+            // Dashed vertical amber trigger plane crosshair
+            g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.35f));
+            for (float dy = oy + 2.0f; dy < oy + h - 2.0f; dy += 8.0f)
+                g.drawLine(px, dy, px, std::min(oy + h, dy + 4.0f), 1.1f);
+
+            // Decaying phosphor teal lower-bob trace
+            for (size_t i = 1; i < kTrailLen; ++i)
+            {
+                const auto& p0 = primaryTrail[i - 1];
+                const auto& p1 = primaryTrail[i];
+                if (p0.alpha > 0.02f && p1.alpha > 0.02f)
+                {
+                    g.setColour(juce::Colour(0xff5eead4).withAlpha(p1.alpha * 0.68f));
+                    g.drawLine(ox + p0.x * w, oy + p0.y * h,
+                               ox + p1.x * w, oy + p1.y * h, 1.0f + p1.alpha * 1.4f);
+                }
+            }
+
+            // Machined brass/steel arms
+            g.setColour(juce::Colour(0xffd4b27a));
+            g.drawLine(px, py, x1, y1, 2.8f);
+            g.drawLine(x1, y1, x2, y2, 2.8f);
+
+            drawGlowOrb(g, px, py, 4.0f, juce::Colour(0xff94a3b8));
+            drawGlowOrb(g, x1, y1, 6.5f, juce::Colour(0xfff59e0b));
+            drawGlowOrb(g, x2, y2, 8.5f, juce::Colour(0xfffde047));
+            break;
+        }
+
+        case SequencerEngineType::WotjaDrift:
+        {
+            // 6 pulsing teal gravity well rings
+            for (size_t i = 0; i < 6; ++i)
+            {
+                const float ax = ox + snap.attractorX[i] * w;
+                const float ay = oy + snap.attractorY[i] * h;
+                g.setColour(juce::Colour(0xff5eead4).withAlpha(0.32f));
+                g.drawEllipse(ax - 13.0f, ay - 13.0f, 26.0f, 26.0f, 1.4f);
+                g.setColour(juce::Colour(0xff5eead4).withAlpha(0.14f));
+                g.drawEllipse(ax - 21.0f, ay - 21.0f, 42.0f, 42.0f, 0.9f);
+            }
+
+            // Constellation tethers, phosphor trails & glowing boids
+            const int count = juce::jmin(snap.particleCount, 8);
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& b = snap.particles[static_cast<size_t>(i)];
+                const float bx = ox + b.x * w;
+                const float by = oy + b.y * h;
+                const float ax = ox + snap.attractorX[static_cast<size_t>(i % 6)] * w;
+                const float ay = oy + snap.attractorY[static_cast<size_t>(i % 6)] * h;
+
+                g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.24f));
+                g.drawLine(bx, by, ax, ay, 1.0f);
+
+                const auto& tr = multiTrails[static_cast<size_t>(i)];
+                for (size_t k = 1; k < tr.size(); ++k)
+                {
+                    if (tr[k - 1].alpha > 0.04f && tr[k].alpha > 0.04f)
+                    {
+                        g.setColour(juce::Colour(0xfffbbf24).withAlpha(tr[k].alpha * 0.40f));
+                        g.drawLine(ox + tr[k - 1].x * w, oy + tr[k - 1].y * h,
+                                   ox + tr[k].x * w, oy + tr[k].y * h, 1.4f);
+                    }
+                }
+                drawGlowOrb(g, bx, by, 5.2f, b.energy > 0.65f ? juce::Colour(0xfffde047) : juce::Colour(0xff5eead4));
+            }
+            break;
+        }
+
+        case SequencerEngineType::SQ64Kinetic:
+        {
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const float y = oy + (0.18f + static_cast<float>(i) * 0.21f) * h;
+                const float fl = snap.sqFlash[i];
+
+                // Horizontal glowing rail
+                g.setColour(juce::Colour(0xff5eead4).withAlpha(0.32f + fl * 0.52f));
+                g.drawLine(ox + w * 0.06f, y, ox + w * 0.94f, y, 2.0f);
+
+                // Elastic end bumpers
+                g.setColour(fl > 0.2f ? juce::Colour(0xfffbbf24) : juce::Colour(0xff4a6b5e));
+                g.fillRect(ox + w * 0.048f, y - 9.0f, 5.0f, 18.0f);
+                g.fillRect(ox + w * 0.94f,  y - 9.0f, 5.0f, 18.0f);
+
+                // Center ratchet trigger zone
+                g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.36f));
+                g.drawRect(ox + w * 0.44f, y - 11.0f, w * 0.12f, 22.0f, 1.0f);
+
+                drawGlowOrb(g, ox + snap.sqPos[i] * w, y, 7.0f,
+                            i == 0 ? juce::Colour(0xfffde047) : juce::Colour(0xfff59e0b));
+            }
+            break;
+        }
+
+        case SequencerEngineType::PlayChanceGrid:
+        {
+            const float cw = w * 0.25f;
+            const float ch = h * 0.25f;
+            const float maxR = juce::jmin(cw, ch) * 0.44f;
+            for (int i = 0; i < 16; ++i)
+            {
+                const int r = i / 4;
+                const int c = i % 4;
+                const float amp = snap.waveHeight[static_cast<size_t>(i)];
+                const float mag = std::abs(amp);
+                const float cellX = ox + static_cast<float>(c) * cw;
+                const float cellY = oy + static_cast<float>(r) * ch;
+                const float cx = cellX + cw * 0.5f;
+                const float cy = cellY + ch * 0.5f;
+
+                const juce::Colour baseCol = (amp >= 0.0f) ? juce::Colour(0xfff59e0b) : juce::Colour(0xff5eead4);
+                g.setColour(baseCol.withAlpha(0.08f + mag * 0.52f));
+                g.fillRect(cellX + 3.5f, cellY + 3.5f, cw - 7.0f, ch - 7.0f);
+
+                g.setColour(baseCol.withAlpha(0.68f));
+                const float rad = juce::jmin(maxR, 5.5f + mag * (maxR - 5.5f));
+                g.drawEllipse(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, 1.5f);
+            }
+            break;
+        }
+
+        case SequencerEngineType::HapaxVector:
+        {
+            // Smooth continuous multi-segment Lissajous ribbon curve
+            juce::Path ribbon;
+            constexpr int kSegments = 64;
+            for (int i = 0; i <= kSegments; ++i)
+            {
+                const float t = static_cast<float>(i) / static_cast<float>(kSegments);
+                const float x = ox + (0.5f + 0.38f * std::sin(snap.phase + t * 2.4f)) * w;
+                const float y = oy + (0.5f + 0.36f * std::cos(snap.hapaxPhaseB * 1.5f + t * 3.1f)) * h;
+                if (i == 0)
+                    ribbon.startNewSubPath(x, y);
+                else
+                    ribbon.lineTo(x, y);
+            }
+            g.setColour(juce::Colour(0xff5eead4).withAlpha(0.24f));
+            g.strokePath(ribbon, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(juce::Colour(0xff5eead4));
+            g.strokePath(ribbon, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // 12 traveling harmonic spline nodes
+            for (int i = 0; i < 12; ++i)
+            {
+                const float t = static_cast<float>(i) / 11.0f;
+                const float x = ox + (0.5f + 0.38f * std::sin(snap.phase + t * 2.4f)) * w;
+                const float y = oy + (0.5f + 0.36f * std::cos(snap.hapaxPhaseB * 1.5f + t * 3.1f)) * h;
+                drawGlowOrb(g, x, y, i == 0 ? 7.8f : 4.0f,
+                            i == 0 ? juce::Colour(0xfffde047) : juce::Colour(0xfff59e0b));
+            }
+            break;
+        }
+
+        case SequencerEngineType::T1Euclidean:
+        {
+            const float cx = ox + w * 0.5f;
+            const float cy = oy + h * 0.52f;
+            const float minDim = juce::jmin(w, h);
+            const float radii[3] = { minDim * 0.17f, minDim * 0.29f, minDim * 0.41f };
+
+            // Fixed 12-o'clock amber striker sensor
+            g.setColour(juce::Colour(0xfffbbf24));
+            g.drawLine(cx, cy - radii[2] - 10.0f, cx, cy, 2.0f);
+
+            for (size_t ring = 0; ring < 3; ++ring)
+            {
+                const float r = radii[ring];
+                const float fl = snap.gearFlash[ring];
+                g.setColour(juce::Colour(0xffdaae66).withAlpha(0.36f + fl * 0.64f));
+                g.drawEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f, 2.0f);
+
+                const int pulses = juce::jlimit(2, 16, snap.gearPulses[ring]);
+                for (int k = 0; k < pulses; ++k)
+                {
+                    const float a = snap.gearAngles[ring] + static_cast<float>(k) * (kTwoPi / static_cast<float>(pulses));
+                    const float px = cx + std::cos(a) * r;
+                    const float py = cy + std::sin(a) * r;
+                    drawGlowOrb(g, px, py, k == 0 ? 5.6f : 3.6f,
+                                ring == 1 ? juce::Colour(0xff5eead4) : juce::Colour(0xfffbbf24));
+                }
+            }
+            break;
+        }
+
+        case SequencerEngineType::StochasMarkov:
+        {
+            const float cx = ox + w * 0.5f;
+            const float cy = oy + h * 0.5f;
+            const float r = juce::jmin(w, h) * 0.36f;
+
+            std::array<juce::Point<float>, 8> nodes {};
+            for (int i = 0; i < 8; ++i)
+            {
+                const float a = static_cast<float>(i) * (kTwoPi / 8.0f) - kPi * 0.5f;
+                nodes[static_cast<size_t>(i)] = { cx + std::cos(a) * r, cy + std::sin(a) * r };
+            }
+
+            // Weighted primary + secondary probability filaments
+            for (size_t i = 0; i < 8; ++i)
+            {
+                const auto& a = nodes[i];
+                const auto& n1 = nodes[(i + 1) % 8];
+                const auto& n2 = nodes[(i + 2) % 8];
+                g.setColour(juce::Colour(0xff469176).withAlpha(0.38f));
+                g.drawLine(a.x, a.y, n1.x, n1.y, 1.2f);
+                g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.18f));
+                g.drawLine(a.x, a.y, n2.x, n2.y, 1.0f);
+            }
+
+            const int srcIdx = juce::jlimit(0, 7, snap.markovNode);
+            const int dstIdx = juce::jlimit(0, 7, snap.markovTarget);
+
+            for (int i = 0; i < 8; ++i)
+            {
+                const bool active = (i == dstIdx);
+                drawGlowOrb(g, nodes[static_cast<size_t>(i)].x, nodes[static_cast<size_t>(i)].y,
+                            active ? 6.8f : 4.5f, active ? juce::Colour(0xfffde047) : juce::Colour(0xff34d399));
+            }
+
+            const auto& src = nodes[static_cast<size_t>(srcIdx)];
+            const auto& dst = nodes[static_cast<size_t>(dstIdx)];
+            const float t = snap.markovLerp * snap.markovLerp * (3.0f - 2.0f * snap.markovLerp);
+            const float bx = src.x + (dst.x - src.x) * t;
+            const float by = src.y + (dst.y - src.y) * t;
+
+            g.setColour(juce::Colour(0xfffbbf24).withAlpha(0.75f));
+            g.drawLine(src.x, src.y, bx, by, 2.0f);
+            drawGlowOrb(g, bx, by, 7.6f, juce::Colour(0xfffbbf24));
+            break;
+        }
+
+        case SequencerEngineType::RicochetChamber:
+        default:
+        {
+            const float sideW = w * 0.095f;
+            const float topH  = h * 0.145f;
+            const float innerX = ox + sideW;
+            const float innerY = oy + topH;
+            const float innerW = w - sideW * 2.0f;
+            const float innerH = h - topH * 2.0f;
+            const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
+
+            // Inner chamber border
+            g.setColour(juce::Colour(0xff487e66).withAlpha(0.45f));
+            g.drawRect(innerX, innerY, innerW, innerH, 1.0f);
+
+            // 4 corner machined brass posts separating the independent wall keyboards
+            const float cornerCoords[4][2] = {
+                { ox, oy },
+                { ox + w - sideW, oy },
+                { ox, oy + h - topH },
+                { ox + w - sideW, oy + h - topH }
+            };
+            for (const auto& cc : cornerCoords)
+            {
+                g.setColour(juce::Colour(0xff18241f));
+                g.fillRect(cc[0] + 1.0f, cc[1] + 1.0f, sideW - 2.0f, topH - 2.0f);
+                g.setColour(juce::Colour(0xff3c5a4d));
+                g.drawRect(cc[0] + 1.0f, cc[1] + 1.0f, sideW - 2.0f, topH - 2.0f, 1.0f);
+            }
+
+            auto getWallKeyNoteName = [&](int wallIdx, int keyIdx) -> juce::String {
+                const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
+                float pitchNorm = 0.0f;
+                if (keyCount > 1)
+                {
+                    if (cfg.orderMode == 1)
+                        pitchNorm = static_cast<float>(keyCount - 1 - keyIdx) / static_cast<float>(keyCount - 1);
+                    else if (cfg.orderMode == 2)
+                        pitchNorm = std::abs(static_cast<float>(keyIdx) - static_cast<float>(keyCount - 1) * 0.5f)
+                                  / std::max(0.5f, static_cast<float>(keyCount - 1) * 0.5f);
+                    else
+                        pitchNorm = static_cast<float>(keyIdx) / static_cast<float>(keyCount - 1);
+                }
+                const int shiftedOct = juce::jlimit(1, 6, cachedCtx.baseOct + cfg.octaveOffset);
+                const int midi = cachedCtx.chordTrack.quantizeForBeat(
+                    pitchNorm, cachedCtx.chordBeatPosition, cachedCtx.rootSemi, cachedCtx.scaleType,
+                    shiftedOct, cachedCtx.octSpan, keyCount);
+                return ScaleQuantizer::midiToNoteName(midi);
+            };
+
+            auto drawKeyRect = [&](juce::Rectangle<float> r, int wallIdx, int keyIdx) {
+                const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
+                const bool keyOn = ((cfg.keyMask >> static_cast<unsigned>(keyIdx)) & 1u) != 0u;
+                const float flash = snap.wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)];
+                const bool isVert = (wallIdx == 1 || wallIdx == 3);
+                const juce::Colour baseCol = isVert ? juce::Colour(0xff5eead4) : juce::Colour(0xfff5a623);
+
+                const auto kr = r.reduced(1.0f);
+                if (!cfg.enabled)
+                {
+                    g.setColour(juce::Colour(0xff161c1e).withAlpha(0.85f));
+                    g.fillRect(kr);
+                    g.setColour(juce::Colour(0xff364246).withAlpha(0.5f));
+                    g.drawRect(kr, 0.8f);
+                    return;
+                }
+
+                if (!keyOn)
+                {
+                    g.setColour(juce::Colour(0xff121a18).withAlpha(0.90f));
+                    g.fillRect(kr);
+                    g.setColour(juce::Colour(0xff385048).withAlpha(0.4f));
+                    g.drawRect(kr, 0.8f);
+                    // Subtle muted diagonal crosshatch
+                    g.setColour(juce::Colour(0xff5a6e66).withAlpha(0.32f));
+                    g.drawLine(kr.getX() + 2.0f, kr.getY() + 2.0f, kr.getRight() - 2.0f, kr.getBottom() - 2.0f, 0.9f);
+                    return;
+                }
+
+                g.setColour(baseCol.withAlpha(0.14f + flash * 0.72f));
+                g.fillRect(kr);
+                g.setColour(flash > 0.12f ? juce::Colour(0xfffffbeb).withAlpha(0.55f + flash * 0.45f)
+                                          : baseCol.withAlpha(0.46f));
+                g.drawRect(kr, flash > 0.12f ? 1.4f : 0.9f);
+
+                const bool canFitLabel = isVert ? (kr.getHeight() >= 11.5f) : (kr.getWidth() >= 20.0f);
+                if (canFitLabel)
+                {
+                    const float fontSz = (isVert && kr.getHeight() < 16.0f) ? 7.5f : 8.5f;
+                    g.setFont(makeMono(fontSz, juce::Font::bold));
+                    g.setColour(flash > 0.25f ? juce::Colour(0xff07100c) : juce::Colour(0xffe2ece6).withAlpha(0.88f));
+                    g.drawText(getWallKeyNoteName(wallIdx, keyIdx), kr, juce::Justification::centred, false);
+                }
+            };
+
+            const float hStep = innerW / static_cast<float>(keyCount);
+            const float vStep = innerH / static_cast<float>(keyCount);
+            for (int k = 0; k < keyCount; ++k)
+            {
+                drawKeyRect({ innerX + static_cast<float>(k) * hStep, oy, hStep, topH }, 0, k);
+                drawKeyRect({ innerX + static_cast<float>(k) * hStep, innerY + innerH, hStep, topH }, 2, k);
+                const float vy = innerY + innerH - static_cast<float>(k + 1) * vStep;
+                drawKeyRect({ ox, vy, sideW, vStep }, 3, k);
+                drawKeyRect({ innerX + innerW, vy, sideW, vStep }, 1, k);
+            }
+
+            // 3 glowing bouncing balls + phosphor trails
+            const juce::Colour ballCols[3] = {
+                juce::Colour(0xfffde047),
+                juce::Colour(0xfff59e0b),
+                juce::Colour(0xff5eead4)
+            };
+            const int count = juce::jmin(snap.particleCount, 3);
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& tr = multiTrails[static_cast<size_t>(i)];
+                for (size_t k = 1; k < tr.size(); ++k)
+                {
+                    if (tr[k - 1].alpha > 0.04f && tr[k].alpha > 0.04f)
+                    {
+                        g.setColour(ballCols[i].withAlpha(tr[k].alpha * 0.45f));
+                        g.drawLine(ox + tr[k - 1].x * w, oy + tr[k - 1].y * h,
+                                   ox + tr[k].x * w, oy + tr[k].y * h, 1.8f);
+                    }
+                }
+                const auto& p = snap.particles[static_cast<size_t>(i)];
+                drawGlowOrb(g, ox + p.x * w, oy + p.y * h, 6.2f, ballCols[i]);
+            }
+            break;
+        }
+    }
+}
+
+void MidiLensComponent::paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds)
+{
+    g.setColour(juce::Colour(0xff0a0d10));
+    g.fillRoundedRectangle(panelBounds, 4.0f);
+
+    const float headerH = 22.0f;
+    const float footerH = 19.0f;
+    const auto headerBounds = panelBounds.withHeight(headerH);
+    const auto footerBounds = panelBounds.withTrimmedTop(panelBounds.getHeight() - footerH);
+    const auto rollArea = panelBounds.withTrimmedTop(headerH).withTrimmedBottom(footerH);
+
+    // Header bar (#0d1115)
+    g.setColour(juce::Colour(0xff0d1115));
+    g.fillRect(headerBounds.reduced(1.0f, 1.0f));
+    g.setColour(juce::Colour(0xff1d232b));
+    g.drawHorizontalLine(static_cast<int>(headerBounds.getBottom()), panelBounds.getX() + 1.0f, panelBounds.getRight() - 1.0f);
+
+    g.setFont(makeMono(10.5f, juce::Font::bold));
+    g.setColour(juce::Colour(0xfff3b64c));
+    g.drawText("Real-Time MIDI Lens", headerBounds.reduced(8.0f, 0.0f).withWidth(headerBounds.getWidth() * 0.54f),
+               juce::Justification::centredLeft, true);
+
+    juce::String liveStr = "Awaiting MIDI";
+    if (hasReceivedMidi)
     {
-        const auto& p = snap.particles[static_cast<size_t>(i)];
-        const float px = area.getX() + p.x * area.getWidth();
-        const float py = area.getY() + p.y * area.getHeight();
-        const float pr = juce::jmax(3.5f, p.radius * juce::jmin(area.getWidth(), area.getHeight()));
+        liveStr = ScaleQuantizer::midiToNoteName(lastMidiNote) + " · VEL " + juce::String(lastVelocity);
+        if (lastRatchets > 1)
+            liveStr += " · " + juce::String(lastRatchets) + "x";
+        if (lastGlide)
+            liveStr += " · GLIDE";
+    }
+    g.setFont(makeMono(9.5f, juce::Font::plain));
+    g.setColour(juce::Colour(0xffcfd6de));
+    g.drawText(liveStr, headerBounds.reduced(8.0f, 0.0f).withTrimmedLeft(headerBounds.getWidth() * 0.44f),
+               juce::Justification::centredRight, true);
 
-        g.setColour(juce::Colour(0xfff5a623).withAlpha(0.24f * p.energy));
-        g.fillEllipse(px - pr * 1.9f, py - pr * 1.9f, pr * 3.8f, pr * 3.8f);
-
-        g.setColour(p.energy > 0.65f ? juce::Colour(0xffffcf6e) : juce::Colour(0xff52d1a0));
-        g.fillEllipse(px - pr, py - pr, pr * 2.0f, pr * 2.0f);
+    // Centered playhead piano roll
+    {
+        juce::Graphics::ScopedSaveState clipState(g);
+        g.reduceClipRegion(rollArea.toNearestInt());
+        paintMidiRoll(g, rollArea);
     }
 
-    // Logic Gate & Loop HUD overlay
-    g.setColour(juce::Colour(0xffa7d8c3));
-    g.setFont(juce::FontOptions(11.0f, juce::Font::plain));
-    const juce::String hud = "BIT A:" + juce::String(snap.lastBitA ? "1" : "0")
-                           + "  B:" + juce::String(snap.lastBitB ? "1" : "0")
-                           + (loopFrozen.load() ? "  [LOOP LOCKED]" : "  [LIVE PHYSICS]");
-    const auto hudBounds = (engine == SequencerEngineType::RicochetChamber)
-        ? juce::Rectangle<float>(area.getX() + area.getWidth() * 0.095f + 5.0f,
-                                 area.getY() + area.getHeight() * 0.145f + 3.0f,
-                                 area.getWidth() * 0.81f - 10.0f, 14.0f)
-        : area.reduced(6.0f).withHeight(14.0f);
-    g.drawText(hud, hudBounds, juce::Justification::centredLeft);
+    // Footer bar (#0d1115)
+    g.setColour(juce::Colour(0xff0d1115));
+    g.fillRect(footerBounds.reduced(1.0f, 1.0f));
+    g.setColour(juce::Colour(0xff1d232b));
+    g.drawHorizontalLine(static_cast<int>(footerBounds.getY()), panelBounds.getX() + 1.0f, panelBounds.getRight() - 1.0f);
 
-    g.setColour(juce::Colour(0xff2c3d36));
-    g.drawRoundedRectangle(area, 4.0f, 1.0f);
+    const int gateInt = static_cast<int>(std::round(cachedCtx.gatePct));
+    const juce::String gateStr = "GATE " + juce::String(gateInt) + "%" + (gateInt > 100 ? " (LEGATO)" : "");
+    const juce::String durStr = "DUR " + formatDurationLabel(cachedCtx.durationBeats);
+
+    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setColour(juce::Colour(0xff909ca8));
+    g.drawText(gateStr, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredLeft, true);
+    g.drawText(durStr,  footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredRight, true);
+
+    // Outer border (highlights sky-blue when loop frozen)
+    const bool frozen = loopFrozen.load(std::memory_order_relaxed);
+    g.setColour(frozen ? juce::Colour(0xff60a5fa).withAlpha(0.55f) : juce::Colour(0xff29313a));
+    g.drawRoundedRectangle(panelBounds.reduced(0.5f), 4.0f, frozen ? 1.4f : 1.0f);
 }
 
 void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> area)
 {
     const float centerX = area.getCentreX();
-    const float halfW = area.getWidth() * 0.5f - 6.0f;
+    const float halfW = area.getWidth() * 0.5f - 4.0f;
     const float halfWindowSec = 2.4f;
 
-    // Left (past) dark CRT glass + right (upcoming lookahead) tinted glass
+    // Left (past) dark CRT glass + right (upcoming lookahead) subtly tinted glass
     g.setColour(juce::Colour(0xff090c0f));
-    g.fillRoundedRectangle(area, 4.0f);
+    g.fillRect(area);
 
-    g.setColour(juce::Colour(0xff0d1317));
-    g.fillRect(centerX, area.getY() + 1.0f, area.getRight() - centerX - 1.0f, area.getHeight() - 2.0f);
+    g.setColour(juce::Colour(0xff0d1418));
+    g.fillRect(centerX, area.getY(), area.getRight() - centerX, area.getHeight());
 
     // Scrolling beat grid lines
     const double beatSec = 60.0 / std::max(40.0, cachedBpm);
     const double firstLine = std::floor((displaySimTimeSec - halfWindowSec) / beatSec) * beatSec;
-    g.setColour(juce::Colour(0xff26303a).withAlpha(0.45f));
+    g.setColour(juce::Colour(0xff26303a).withAlpha(0.42f));
     for (double t = firstLine; t <= displaySimTimeSec + halfWindowSec + beatSec; t += beatSec)
     {
         const float gx = centerX + static_cast<float>((t - displaySimTimeSec) / halfWindowSec) * halfW;
-        if (gx > area.getX() + 2.0f && gx < area.getRight() - 2.0f)
-            g.drawVerticalLine(static_cast<int>(gx), area.getY() + 2.0f, area.getBottom() - 2.0f);
+        if (gx > area.getX() + 1.0f && gx < area.getRight() - 1.0f)
+            g.drawVerticalLine(static_cast<int>(gx), area.getY(), area.getBottom());
     }
 
-    // Horizontal octave reference lines
-    g.setColour(juce::Colour(0xff222930));
+    // Horizontal octave guide lines
+    g.setColour(juce::Colour(0xff1e262e));
     for (int oct = 0; oct < 5; ++oct)
     {
         const float y = area.getBottom() - (static_cast<float>(oct + 1) / 6.0f) * area.getHeight();
         g.drawHorizontalLine(static_cast<int>(y), area.getX(), area.getRight());
     }
 
-    // 1) Draw played / currently sounding bars (scrolling left from centerX)
+    // 1) Played / currently sounding note bars (scrolling left from centerX)
     for (const auto& ev : history)
     {
         if (!ev.active)
@@ -503,8 +1231,8 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
             continue;
 
         const float normNote = juce::jlimit(0.0f, 1.0f, static_cast<float>(ev.midiNote - 24) / 72.0f);
-        const float y = area.getBottom() - 14.0f - normNote * (area.getHeight() - 32.0f);
-        const float velAlpha = juce::jlimit(0.38f, 1.0f, static_cast<float>(ev.velocity) / 127.0f);
+        const float y = area.getBottom() - 12.0f - normNote * (area.getHeight() - 26.0f);
+        const float velAlpha = juce::jlimit(0.40f, 1.0f, static_cast<float>(ev.velocity) / 127.0f);
         const bool crossing = (xStart <= centerX && xEnd >= centerX);
 
         const auto barColor = ev.fromLoop ? juce::Colour(0xff60a5fa)
@@ -512,8 +1240,8 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
                             : ev.glide    ? juce::Colour(0xff5eead4)
                                           : juce::Colour(0xffe09026);
 
-        const float drawL = juce::jmax(area.getX() + 1.0f, xStart);
-        const float drawR = juce::jmin(area.getRight() - 1.0f, xEnd);
+        const float drawL = juce::jmax(area.getX(), xStart);
+        const float drawR = juce::jmin(area.getRight(), xEnd);
         if (drawR > drawL)
         {
             g.setColour(barColor.withAlpha(velAlpha));
@@ -521,7 +1249,7 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
 
             if (crossing)
             {
-                g.setColour(juce::Colour(0xfffffbeb).withAlpha(0.9f));
+                g.setColour(juce::Colour(0xfffffbeb).withAlpha(0.92f));
                 g.drawRoundedRectangle(drawL, y - 3.5f, drawR - drawL, 7.0f, 2.0f, 1.0f);
             }
         }
@@ -538,7 +1266,7 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
         }
     }
 
-    // 2) Draw upcoming lookahead bars (right of centerX gliding toward center)
+    // 2) Upcoming lookahead note bars (right of centerX approaching playhead)
     for (size_t i = 0; i < upcomingCount; ++i)
     {
         const auto& ev = upcoming[i];
@@ -553,8 +1281,8 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
             continue;
 
         const float normNote = juce::jlimit(0.0f, 1.0f, static_cast<float>(ev.midiNote - 24) / 72.0f);
-        const float y = area.getBottom() - 14.0f - normNote * (area.getHeight() - 32.0f);
-        const float velAlpha = juce::jlimit(0.38f, 1.0f, static_cast<float>(ev.velocity) / 127.0f);
+        const float y = area.getBottom() - 12.0f - normNote * (area.getHeight() - 26.0f);
+        const float velAlpha = juce::jlimit(0.40f, 1.0f, static_cast<float>(ev.velocity) / 127.0f);
 
         const auto barColor = ev.fromLoop ? juce::Colour(0xff60a5fa)
                             : ev.accent   ? juce::Colour(0xfffde047)
@@ -562,10 +1290,10 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
                                           : juce::Colour(0xfff59e0b);
 
         const float drawL = juce::jmax(centerX, xStart);
-        const float drawR = juce::jmin(area.getRight() - 1.0f, xEnd);
+        const float drawR = juce::jmin(area.getRight(), xEnd);
         if (drawR > drawL)
         {
-            g.setColour(barColor.withAlpha(velAlpha * 0.42f));
+            g.setColour(barColor.withAlpha(velAlpha * 0.40f));
             g.fillRoundedRectangle(drawL, y - 3.5f, drawR - drawL, 7.0f, 2.0f);
 
             g.setColour(barColor.withAlpha(juce::jmin(1.0f, velAlpha * 0.85f)));
@@ -587,111 +1315,127 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
         }
     }
 
-    // 3) Center Playhead Glow + Reticle Beam + Top/Bottom Pointer Triangles
+    // 3) Center Playhead Glow + Reticle Line + Top/Bottom Triangles
     juce::ColourGradient beamGlow(juce::Colour(0xfff59e0b).withAlpha(0.18f), centerX, area.getCentreY(),
-                                  juce::Colour(0x00f59e0b), centerX + 10.0f, area.getCentreY(), true);
+                                  juce::Colour(0x00f59e0b), centerX + 11.0f, area.getCentreY(), true);
     g.setGradientFill(beamGlow);
-    g.fillRect(centerX - 10.0f, area.getY() + 1.0f, 20.0f, area.getHeight() - 2.0f);
+    g.fillRect(centerX - 11.0f, area.getY(), 22.0f, area.getHeight());
 
-    g.setColour(juce::Colour(0xfffbbf24).withAlpha(0.88f));
-    g.drawLine(centerX, area.getY() + 1.0f, centerX, area.getBottom() - 1.0f, 1.6f);
+    g.setColour(juce::Colour(0xfffbbf24).withAlpha(0.90f));
+    g.drawLine(centerX, area.getY(), centerX, area.getBottom(), 1.6f);
 
     juce::Path topTri, botTri;
-    topTri.addTriangle(centerX - 4.5f, area.getY() + 1.0f, centerX + 4.5f, area.getY() + 1.0f, centerX, area.getY() + 6.5f);
-    botTri.addTriangle(centerX - 4.5f, area.getBottom() - 1.0f, centerX + 4.5f, area.getBottom() - 1.0f, centerX, area.getBottom() - 6.5f);
+    topTri.addTriangle(centerX - 4.5f, area.getY(), centerX + 4.5f, area.getY(), centerX, area.getY() + 6.0f);
+    botTri.addTriangle(centerX - 4.5f, area.getBottom(), centerX + 4.5f, area.getBottom(), centerX, area.getBottom() - 6.0f);
     g.fillPath(topTri);
     g.fillPath(botTri);
 
-    // Subtle PAST / NOW / UPCOMING legends + live note readout
-    g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
-    g.setColour(juce::Colour(0xff94a3b8).withAlpha(0.6f));
-    g.drawText("PAST", area.reduced(5.0f).withHeight(12.0f), juce::Justification::centredLeft);
-    g.drawText("UPCOMING", area.reduced(5.0f).withHeight(12.0f), juce::Justification::centredRight);
-
-    g.setColour(juce::Colour(0xfff3be5a));
-    g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-    g.drawText(ScaleQuantizer::midiToNoteName(lastMidiNote) + "  VEL " + juce::String(lastVelocity),
-               area.reduced(5.0f).withTrimmedTop(area.getHeight() - 16.0f), juce::Justification::centredLeft);
-
-    g.setColour(loopFrozen.load() ? juce::Colour(0xff60a5fa).withAlpha(0.55f) : juce::Colour(0xff30363e));
-    g.drawRoundedRectangle(area, 4.0f, loopFrozen.load() ? 1.5f : 1.0f);
+    // Subtle PAST / UPCOMING legends
+    g.setFont(makeMono(8.5f, juce::Font::bold));
+    g.setColour(juce::Colour(0xff94a3b8).withAlpha(0.62f));
+    g.drawText("PAST",     area.reduced(6.0f, 3.0f).withHeight(11.0f), juce::Justification::centredLeft);
+    g.drawText("UPCOMING", area.reduced(6.0f, 3.0f).withHeight(11.0f), juce::Justification::centredRight);
 }
 
-void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level, const juce::String& label)
+void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level,
+                                      const juce::String& label, const juce::String& readout)
 {
-    // Warm incandescent 70s backlit panel meter
-    juce::ColourGradient glow(juce::Colour(0xffffe29e), area.getCentreX(), area.getBottom(),
-                              juce::Colour(0xffbd8a36), area.getCentreX(), area.getY(), true);
+    // Dark recessed meter housing with bottom readout bar (matching VuMeter.tsx)
+    g.setColour(juce::Colour(0xff191c20));
+    g.fillRoundedRectangle(area, 3.5f);
+
+    const float footerH = 16.0f;
+    const auto dialArea = area.reduced(2.5f).withTrimmedBottom(footerH);
+    const auto barArea  = area.reduced(4.0f, 1.0f).withTrimmedTop(area.getHeight() - footerH - 1.0f);
+
+    // Warm incandescent 1970s amber-cream backlit meter face
+    juce::ColourGradient glow(juce::Colour(0xffffebb8), dialArea.getCentreX(), dialArea.getBottom(),
+                              juce::Colour(0xffc9963e), dialArea.getCentreX(), dialArea.getY(), true);
+    glow.addColour(0.55, juce::Colour(0xfff5cb74));
     g.setGradientFill(glow);
-    g.fillRoundedRectangle(area, 3.0f);
+    g.fillRoundedRectangle(dialArea, 2.5f);
 
     const bool isVel = (label == "MIDI VEL");
-    const float pivotX = area.getCentreX();
-    const float pivotY = area.getBottom() - 8.0f;
-    const float arcR = juce::jmin(area.getWidth() * 0.44f, area.getHeight() * 0.64f);
-    const float startAngle = -0.87f; // ~ -50 deg from 12 o'clock
-    const float endAngle = 0.87f;    // ~ +50 deg from 12 o'clock
+    const float pivotX = dialArea.getCentreX();
+    const float pivotY = dialArea.getBottom() + dialArea.getHeight() * 0.16f;
+    const float arcR = juce::jmin(dialArea.getWidth() * 0.45f, dialArea.getHeight() * 0.80f);
+    const float startAngle = -0.86f;
+    const float endAngle   =  0.86f;
 
-    // Exact concentric main arc
-    juce::Path mainArc;
-    const float splitAngle = isVel ? (startAngle + (96.0f / 127.0f) * (endAngle - startAngle)) : endAngle;
-    mainArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, startAngle, splitAngle, true);
-    g.setColour(juce::Colour(0xff26190c));
-    g.strokePath(mainArc, juce::PathStrokeType(1.5f));
-
-    if (isVel)
     {
-        juce::Path accentArc;
-        accentArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, splitAngle, endAngle, true);
-        g.setColour(juce::Colour(0xffa61e16));
-        g.strokePath(accentArc, juce::PathStrokeType(2.1f));
-    }
+        juce::Graphics::ScopedSaveState clipState(g);
+        g.reduceClipRegion(dialArea.toNearestInt());
 
-    // Concentric calibrated ticks & numeric/octave legends
-    const char* velLabels[5]   = { "0", "32", "64", "96", "127" };
-    const char* pitchLabels[5] = { "C1", "C2", "C4", "C6", "C7" };
+        // Concentric main scale arc
+        const float splitAngle = isVel ? (startAngle + (96.0f / 127.0f) * (endAngle - startAngle)) : endAngle;
+        juce::Path mainArc;
+        mainArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, startAngle, splitAngle, true);
+        g.setColour(juce::Colour(0xff26190c));
+        g.strokePath(mainArc, juce::PathStrokeType(1.4f));
 
-    g.setFont(juce::FontOptions(8.0f, juce::Font::bold));
-    for (int i = 0; i <= 8; ++i)
-    {
-        const float t = static_cast<float>(i) / 8.0f;
-        const float a = startAngle + t * (endAngle - startAngle) - juce::MathConstants<float>::halfPi;
-        const bool isMajor = (i % 2 == 0);
-        const bool isAccent = isVel && (t >= 0.74f);
-        g.setColour(isAccent ? juce::Colour(0xffa61e16) : juce::Colour(0xff26190c));
-
-        const float rIn = isMajor ? arcR - 5.0f : arcR - 3.0f;
-        const float rOut = isMajor ? arcR + 3.5f : arcR + 1.8f;
-        g.drawLine(pivotX + std::cos(a) * rIn, pivotY + std::sin(a) * rIn,
-                   pivotX + std::cos(a) * rOut, pivotY + std::sin(a) * rOut,
-                   isMajor ? 1.4f : 0.9f);
-
-        if (isMajor)
+        if (isVel)
         {
-            const float lx = pivotX + std::cos(a) * (arcR + 10.5f);
-            const float ly = pivotY + std::sin(a) * (arcR + 10.5f);
-            const char* txt = isVel ? velLabels[i / 2] : pitchLabels[i / 2];
-            g.drawText(txt, juce::Rectangle<float>(lx - 11.0f, ly - 5.0f, 22.0f, 10.0f), juce::Justification::centred);
+            juce::Path accentArc;
+            accentArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, splitAngle, endAngle, true);
+            g.setColour(juce::Colour(0xffa61e16));
+            g.strokePath(accentArc, juce::PathStrokeType(2.2f));
         }
+
+        // Calibrated ticks & scale labels
+        const char* velLabels[5]   = { "0", "32", "64", "96", "127" };
+        const char* pitchLabels[5] = { "C1", "C2", "C4", "C6", "C7" };
+
+        g.setFont(makeMono(7.5f, juce::Font::bold));
+        for (int i = 0; i <= 8; ++i)
+        {
+            const float t = static_cast<float>(i) / 8.0f;
+            const float a = startAngle + t * (endAngle - startAngle) - kPi * 0.5f;
+            const bool isMajor = (i % 2 == 0);
+            const bool isAccent = isVel && (t >= 0.74f);
+            g.setColour(isAccent ? juce::Colour(0xffa61e16) : juce::Colour(0xff26190c));
+
+            const float rIn  = isMajor ? arcR - 4.5f : arcR - 2.8f;
+            const float rOut = isMajor ? arcR + 3.0f : arcR + 1.6f;
+            g.drawLine(pivotX + std::cos(a) * rIn,  pivotY + std::sin(a) * rIn,
+                       pivotX + std::cos(a) * rOut, pivotY + std::sin(a) * rOut,
+                       isMajor ? 1.3f : 0.85f);
+
+            if (isMajor)
+            {
+                const float lx = pivotX + std::cos(a) * (arcR + 9.5f);
+                const float ly = pivotY + std::sin(a) * (arcR + 9.5f);
+                const char* txt = isVel ? velLabels[i / 2] : pitchLabels[i / 2];
+                g.drawText(txt, juce::Rectangle<float>(lx - 11.0f, ly - 4.5f, 22.0f, 9.0f), juce::Justification::centred);
+            }
+        }
+
+        // Concentric calibrated needle
+        const float needleAngle = startAngle + juce::jlimit(0.0f, 1.0f, level) * (endAngle - startAngle) - kPi * 0.5f;
+        g.setColour(juce::Colour(0xff1a1108));
+        g.drawLine(pivotX, pivotY,
+                   pivotX + std::cos(needleAngle) * (arcR + 2.5f),
+                   pivotY + std::sin(needleAngle) * (arcR + 2.5f), 1.55f);
+
+        // Dark pivot dome
+        g.setColour(juce::Colour(0xff221910));
+        g.fillEllipse(pivotX - 6.0f, pivotY - 6.0f, 12.0f, 12.0f);
     }
 
-    // Concentric analog pointer needle
-    const float needleAngle = startAngle + juce::jlimit(0.0f, 1.0f, level) * (endAngle - startAngle)
-                            - juce::MathConstants<float>::halfPi;
-    g.setColour(juce::Colour(0xff1a1108));
-    g.drawLine(pivotX, pivotY,
-               pivotX + std::cos(needleAngle) * (arcR + 2.0f),
-               pivotY + std::sin(needleAngle) * (arcR + 2.0f), 1.6f);
-
-    g.setColour(juce::Colour(0xff221910));
-    g.fillEllipse(pivotX - 4.0f, pivotY - 4.0f, 8.0f, 8.0f);
-
-    g.setColour(juce::Colour(0xff3a2612));
-    g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
-    g.drawText(label, area.reduced(4.0f).withTrimmedTop(area.getHeight() - 14.0f), juce::Justification::centredLeft);
-
+    // Subtle glass top reflection & inner rim on dial window
     g.setColour(juce::Colour(0xff423422));
-    g.drawRoundedRectangle(area, 3.0f, 1.2f);
+    g.drawRoundedRectangle(dialArea, 2.5f, 1.0f);
+
+    // Bottom dark bezel readout bar (Label left, live value right)
+    g.setFont(makeSans(8.2f, juce::Font::bold));
+    g.setColour(juce::Colour(0xff9aa3ae));
+    g.drawText(label, barArea, juce::Justification::centredLeft, true);
+
+    g.setFont(makeMono(8.5f, juce::Font::bold));
+    g.setColour(juce::Colour(0xfff3be59));
+    g.drawText(readout, barArea, juce::Justification::centredRight, true);
+
+    g.setColour(juce::Colour(0xff383e47));
+    g.drawRoundedRectangle(area.reduced(0.5f), 3.5f, 1.0f);
 }
 
 } // namespace dazcorp

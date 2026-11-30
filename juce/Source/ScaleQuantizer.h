@@ -67,30 +67,30 @@ public:
         return { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     }
 
-    static int quantizeNormalized(float normalized01,
-                                  int rootSemitone,
-                                  ScaleType scale,
-                                  int baseOctave,
-                                  int octaveSpan,
-                                  int notePoolLimit)
+    static int quantizeWithIntervals(float normalized01,
+                                     int rootSemitone,
+                                     const int* intervals,
+                                     int numIntervals,
+                                     int baseOctave,
+                                     int octaveSpan,
+                                     int notePoolLimit) noexcept
     {
-        const auto& defs = getScales();
-        const int scaleIdx = juce::jlimit(0, static_cast<int>(ScaleType::Count) - 1, static_cast<int>(scale));
-        const auto& def = defs[static_cast<size_t>(scaleIdx)];
+        if (intervals == nullptr || numIntervals <= 0)
+            return 60;
 
+        const int safeRoot = ((rootSemitone % 12) + 12) % 12;
         const int clampedSpan = juce::jlimit(1, 5, octaveSpan);
         const int clampedBase = juce::jlimit(1, 6, baseOctave);
         const int clampedPool = juce::jlimit(1, 16, notePoolLimit);
 
-        // Build full candidate pool within octave span, then limit by note count
         std::array<int, 64> candidates {};
         int count = 0;
 
         for (int oct = 0; oct < clampedSpan && count < 64; ++oct)
         {
-            for (int i = 0; i < def.numNotes && count < 64; ++i)
+            for (int i = 0; i < numIntervals && count < 64; ++i)
             {
-                const int midi = (clampedBase + oct) * 12 + (rootSemitone % 12) + def.intervals[static_cast<size_t>(i)];
+                const int midi = (clampedBase + oct) * 12 + safeRoot + intervals[i];
                 if (midi >= 0 && midi <= 127)
                     candidates[static_cast<size_t>(count++)] = midi;
             }
@@ -99,7 +99,6 @@ public:
         if (count == 0)
             return 60;
 
-        // Limit effective note vocabulary while preserving even spread across span
         const int effectiveCount = std::min(count, clampedPool);
         const float clampedNorm = juce::jlimit(0.0f, 0.9999f, normalized01);
         const int poolIndex = static_cast<int>(std::floor(clampedNorm * static_cast<float>(effectiveCount)));
@@ -112,6 +111,20 @@ public:
         }
 
         return candidates[static_cast<size_t>(mappedIndex)];
+    }
+
+    static int quantizeNormalized(float normalized01,
+                                  int rootSemitone,
+                                  ScaleType scale,
+                                  int baseOctave,
+                                  int octaveSpan,
+                                  int notePoolLimit)
+    {
+        const auto& defs = getScales();
+        const int scaleIdx = juce::jlimit(0, static_cast<int>(ScaleType::Count) - 1, static_cast<int>(scale));
+        const auto& def = defs[static_cast<size_t>(scaleIdx)];
+        return quantizeWithIntervals(normalized01, rootSemitone, def.intervals.data(), def.numNotes,
+                                     baseOctave, octaveSpan, notePoolLimit);
     }
 
     static juce::String midiToNoteName(int midiNote)

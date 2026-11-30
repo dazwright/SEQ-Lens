@@ -101,8 +101,9 @@ private:
 
 /**
  * 1970s Vintage Hi-Fi Brushed-Steel & Walnut Stereo LookAndFeel for Daz Corp SEQ Lens.
- * Renders machined fluted aluminum rotary knobs, engraved dial tick scales,
- * solid right-click range arc bars, chrome toggle switches, and recessed selectors.
+ * Completely overrides all JUCE widgets (rotary dials, value boxes, labels, combo boxes,
+ * popup menus, hardware toggles, buttons, and tooltips) so hosts never fall back to
+ * default JUCE LookAndFeel_V4 visuals.
  */
 class AnalogLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -116,6 +117,10 @@ public:
                           float rotaryEndAngle,
                           juce::Slider& slider) override;
 
+    juce::Label* createSliderTextBox(juce::Slider& slider) override;
+
+    void drawLabel(juce::Graphics& g, juce::Label& label) override;
+
     void drawToggleButton(juce::Graphics& g,
                           juce::ToggleButton& button,
                           bool shouldDrawButtonAsHighlighted,
@@ -127,13 +132,51 @@ public:
                       int buttonX, int buttonY, int buttonW, int buttonH,
                       juce::ComboBox& box) override;
 
+    juce::Font getComboBoxFont(juce::ComboBox& box) override;
+    void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override;
+
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
+    void drawPopupMenuItem(juce::Graphics& g,
+                           const juce::Rectangle<int>& area,
+                           bool isSeparator,
+                           bool isActive,
+                           bool isHighlighted,
+                           bool isTicked,
+                           bool hasSubMenu,
+                           const juce::String& text,
+                           const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon,
+                           const juce::Colour* textColour) override;
+    juce::Font getPopupMenuFont() override;
+
     void drawButtonBackground(juce::Graphics& g,
                               juce::Button& button,
                               const juce::Colour& backgroundColour,
                               bool shouldDrawButtonAsHighlighted,
                               bool shouldDrawButtonAsDown) override;
 
+    void drawButtonText(juce::Graphics& g,
+                        juce::TextButton& button,
+                        bool shouldDrawButtonAsHighlighted,
+                        bool shouldDrawButtonAsDown) override;
+
+    juce::Rectangle<int> getTooltipBounds(const juce::String& tipText,
+                                          juce::Point<int> screenPos,
+                                          juce::Rectangle<int> parentArea) override;
+
+    void drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) override;
+
     static void drawBrushedSteelFaceplate(juce::Graphics& g, juce::Rectangle<int> bounds);
+    static void drawRecessedSectionPanel(juce::Graphics& g,
+                                         juce::Rectangle<float> bounds,
+                                         const juce::String& title,
+                                         const juce::String& subtitle = {},
+                                         float headerHeight = 28.0f);
+    static void drawWallSubCard(juce::Graphics& g,
+                                juce::Rectangle<float> bounds,
+                                const juce::String& wallTitle,
+                                bool isAmberAccent,
+                                bool enabled);
     static void drawWalnutSideCheek(juce::Graphics& g, juce::Rectangle<int> bounds, bool isLeft);
     static void drawChassisScrew(juce::Graphics& g, float cx, float cy, float radius);
 };

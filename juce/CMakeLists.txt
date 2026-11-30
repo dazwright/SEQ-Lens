@@ -32,7 +32,7 @@ juce_add_plugin(SEQLens
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT TRUE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE DazC
     PLUGIN_CODE Seql
@@ -45,6 +45,7 @@ juce_add_plugin(SEQLens
 target_sources(SEQLens
     PRIVATE
         Source/ScaleQuantizer.h
+        Source/ChordTrack.h
         Source/LoopCaptureBuffer.h
         Source/SequencerEngines.h
         Source/SequencerEngines.cpp
