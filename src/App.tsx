@@ -1,0 +1,770 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Code2, Play, RotateCcw, Square } from 'lucide-react';
+import {
+  DEFAULT_PARAMS,
+  DURATION_OPTIONS,
+  DurationKey,
+  GateTriggerType,
+  getDisabledControls,
+  LogicGateMode,
+  MidiNoteEvent,
+  RangeableParamKey,
+  ScaleId,
+  SeqLensParams,
+  SEQUENCER_LIST,
+  SequencerId,
+  SynthVoiceMode,
+  VoicingMode,
+} from './engine/types';
+import { ROOT_NAMES, SCALES } from './engine/scales';
+import { PhysicsSequencerEngine } from './engine/physicsSequencers';
+import { AnalogSynthAndMidi } from './engine/audioSynth';
+import { RotaryKnob } from './components/RotaryKnob';
+import { ToggleSwitch } from './components/ToggleSwitch';
+import { MidiLensCanvas } from './components/MidiLensCanvas';
+import { CodeExportModal } from './components/CodeExportModal';
+
+export default function App() {
+  const [params, setParams] = useState<SeqLensParams>(DEFAULT_PARAMS);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [vuLevel, setVuLevel] = useState(0);
+  const [lastEvent, setLastEvent] = useState<MidiNoteEvent | null>(null);
+  const [loopInfo, setLoopInfo] = useState({ captured: 0, progress: 0 });
+  const [sampledValues, setSampledValues] = useState<Partial<Record<RangeableParamKey, number>>>({});
+  const [showCodeModal, setShowCodeModal] = useState(false);
+
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const engineRef = useRef<PhysicsSequencerEngine | null>(null);
+  if (!engineRef.current) {
+    engineRef.current = new PhysicsSequencerEngine();
+  }
+
+  const audioRef = useRef<AnalogSynthAndMidi | null>(null);
+  if (!audioRef.current) {
+    audioRef.current = new AnalogSynthAndMidi();
+  }
+
+  const recentEventsRef = useRef<MidiNoteEvent[]>([]);
+
+  const updateParam = useCallback(<K extends keyof SeqLensParams>(key: K, value: SeqLensParams[K]) => {
+    setParams((prev) => ({ ...prev, [key]: value }));
+  }, []);
+
+  const updateRange = useCallback((key: RangeableParamKey, end: number | undefined) => {
+    setParams((prev) => {
+      const nextRanges = { ...prev.paramRanges };
+      if (end === undefined) {
+        delete nextRanges[key];
+      } else {
+        nextRanges[key] = end;
+      }
+      return { ...prev, paramRanges: nextRanges };
+    });
+  }, []);
+
+  useEffect(() => {
+    audioRef.current?.setMasterVolume(params.masterVolume);
+  }, [params.masterVolume]);
+
+  // Real-time 60fps simulation + audio scheduler loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTime = performance.now();
+    let uiSyncAccum = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.04, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const eng = engineRef.current!;
+      const p = paramsRef.current;
+      const newEvents = eng.advance(dt, isPlayingRef.current, p);
+
+      if (newEvents.length > 0) {
+        for (const ev of newEvents) {
+          // In Monophonic mode, visually choke the previous bar on the MIDI Lens so bars never overlap
+          if (p.voicingMode === 'monophonic' && recentEventsRef.current.length > 0) {
+            const prev = recentEventsRef.current[recentEventsRef.current.length - 1];
+            const elapsedSec = Math.max(0.015, ev.simTimeSec - prev.simTimeSec);
+            const prevEffectiveSec = prev.durationSec * (prev.gatePct / 100);
+            if (prevEffectiveSec > elapsedSec) {
+              prev.durationSec = elapsedSec / Math.max(0.05, prev.gatePct / 100);
+            }
+          }
+
+          recentEventsRef.current.push(ev);
+          const effGlide = eng.getLastSampledValues().glideAmount ?? p.glideAmount;
+          audioRef.current?.triggerNote(
+            ev.midiNote,
+            ev.velocity,
+            ev.durationSec,
+            ev.gatePct,
+            ev.ratchets,
+            ev.glide,
+            effGlide,
+            ev.accent,
+            p.voiceMode,
+            p.voicingMode
+          );
+        }
+        if (recentEventsRef.current.length > 90) {
+          recentEventsRef.current.splice(0, recentEventsRef.current.length - 90);
+        }
+        setLastEvent(newEvents[newEvents.length - 1]);
+      }
+
+      uiSyncAccum += dt;
+      if (uiSyncAccum >= 0.05) {
+        uiSyncAccum = 0;
+        const level = audioRef.current?.sampleVuLevel() ?? 0;
+        setVuLevel(level);
+        const snap = eng.getSnapshot();
+        setLoopInfo({ captured: snap.capturedCount, progress: snap.loopProgress01 });
+        setSampledValues({ ...eng.getLastSampledValues() });
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const handleTogglePlay = async () => {
+    if (!isPlaying) {
+      await audioRef.current?.initAudio();
+      audioRef.current?.setMasterVolume(params.masterVolume);
+      setIsPlaying(true);
+    } else {
+      setIsPlaying(false);
+      audioRef.current?.stopAll();
+    }
+  };
+
+  const handleResetPhysics = () => {
+    engineRef.current?.reset();
+    recentEventsRef.current = [];
+    setLastEvent(null);
+    updateParam('loopFrozen', false);
+  };
+
+  const handleClearLoopBuffer = () => {
+    engineRef.current?.clearLoopBuffer();
+    updateParam('loopFrozen', false);
+  };
+
+  const getSnapshot = useCallback(() => engineRef.current!.getSnapshot(), []);
+  const getUpcomingEvents = useCallback(
+    (horizonSec: number) => engineRef.current!.getUpcomingEvents(horizonSec, paramsRef.current),
+    []
+  );
+  const handleCanvasImpulse = useCallback((nx: number, ny: number) => {
+    engineRef.current?.injectImpulse(paramsRef.current.engine, nx, ny);
+  }, []);
+
+  const activeRangeCount = Object.keys(params.paramRanges).length;
+  const disabledControls = getDisabledControls(params.engine, params.syncToDaw);
+
+  return (
+    <div className="min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3">
+      {/* Discreet Preview-Host Utility Strip (outside the VST/AU hardware faceplate) */}
+      <div className="w-full max-w-[1380px] flex flex-wrap items-center justify-between gap-3 px-2 text-xs text-[#a8a29a]">
+        <span className="font-mono-tech text-[11px]">
+          Preview Host · Right-click and drag any Clock, Pitch, or Articulation dial to assign a random range
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 mr-1">
+            <span className="font-mono-tech text-[11px] text-[#9b958d]">Preview Voice</span>
+            <select
+              value={params.voiceMode}
+              onChange={(e) => updateParam('voiceMode', e.target.value as SynthVoiceMode)}
+              className="bg-[#252321] text-[#f3be59] font-mono-tech text-[11px] px-2.5 py-1.5 rounded-[3px] border border-[#45403b] cursor-pointer"
+            >
+              <option value="analog-poly">Analog Poly</option>
+              <option value="acid-mono">Acid Mono</option>
+              <option value="tape-keys">Tape Keys</option>
+            </select>
+          </label>
+
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-[11px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+              isPlaying
+                ? 'bg-[#c96e16] hover:bg-[#b56110] text-[#fff8eb] border-[#783e06]'
+                : 'bg-[#252321] hover:bg-[#322f2c] text-[#f3be59] border-[#45403b]'
+            }`}
+          >
+            {isPlaying ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
+            {isPlaying ? 'Stop Preview' : 'Play Preview'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetPhysics}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] bg-[#252321] hover:bg-[#322f2c] border border-[#45403b] text-[#d6d2cc] text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Reset
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCodeModal(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] bg-[#252321] hover:bg-[#322f2c] border border-[#45403b] text-[#ece8e1] text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Code2 className="w-3.5 h-3.5 text-[#f3b64c]" />
+            VST / AU Source
+          </button>
+        </div>
+      </div>
+
+      {/* Main 1970s Stereo Plugin Chassis framed by Oiled Walnut Side Cheeks */}
+      <main className="w-full max-w-[1380px] flex items-stretch rounded-[8px] overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.82)] border border-[#2b241d]">
+        {/* Left Oiled Walnut Cheek */}
+        <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
+
+        {/* Brushed Steel Main Faceplate */}
+        <div className="brushed-steel flex-1 min-w-0 relative px-4 sm:px-6 py-4 flex flex-col gap-4">
+          {/* Corner Machined Screws */}
+          <span className="chassis-screw absolute top-2.5 left-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute top-2.5 right-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute bottom-2.5 left-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute bottom-2.5 right-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
+
+          {/* Clean Hardware Plugin Top Bar */}
+          <header className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[#8c929a]">
+            <div className="flex items-baseline gap-3 shrink-0">
+              <h1 className="font-display text-3xl font-bold tracking-[0.06em] text-[#1b1d20] leading-none whitespace-nowrap">
+                SEQ LENS
+              </h1>
+              <span className="font-mono-tech text-[11px] font-semibold tracking-[0.12em] text-[#494e55] whitespace-nowrap">
+                DAZ CORP
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <label className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold tracking-[0.05em] text-[#2b2e32] whitespace-nowrap">
+                  Sequencer
+                </span>
+                <select
+                  value={params.engine}
+                  onChange={(e) => updateParam('engine', e.target.value as SequencerId)}
+                  className="bg-[#17191c] text-[#f3be59] font-mono-tech text-xs font-medium px-3 py-2 rounded-[3px] border border-[#565c64] shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] focus-visible:outline-2 focus-visible:outline-amber-600 min-w-[215px] cursor-pointer"
+                >
+                  {SEQUENCER_LIST.map((seq) => (
+                    <option key={seq.id} value={seq.id} className="bg-[#1a1c1f] text-[#eceff3]">
+                      {seq.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {activeRangeCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => updateParam('paramRanges', {})}
+                  className="px-2.5 py-2 rounded-[3px] bg-[#c0c4ca] hover:bg-[#d0d4da] border border-[#767c84] font-mono-tech text-[10.5px] font-semibold text-[#6c2b06] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Clear {activeRangeCount} {activeRangeCount === 1 ? 'Range' : 'Ranges'}
+                </button>
+              )}
+            </div>
+          </header>
+
+          {/* Centerpiece: Recessed CRT Physics & Real-Time MIDI Lens + Calibrated Analog MIDI Meters */}
+          <MidiLensCanvas
+            params={params}
+            getSnapshot={getSnapshot}
+            getUpcomingEvents={getUpcomingEvents}
+            recentEventsRef={recentEventsRef}
+            vuLevel={vuLevel}
+            lastEvent={lastEvent}
+            isPlaying={isPlaying}
+            onCanvasImpulse={handleCanvasImpulse}
+          />
+
+          {/* Section 1: Clock, Pitch Quantizer & Physics Dynamics */}
+          <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#9da3ab]">
+              <div className="flex items-baseline gap-3">
+                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+                  Clock, Pitch Quantizer & Physics Dynamics
+                </h2>
+                <span className="font-mono-tech text-[10px] text-[#4c5158] hidden md:inline">
+                  Right-drag dial to set random range
+                </span>
+              </div>
+
+              {/* Inline Scale, Root & Duration Selectors */}
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#31353a]">Duration</span>
+                  <select
+                    value={params.duration}
+                    onChange={(e) => updateParam('duration', e.target.value as DurationKey)}
+                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                  >
+                    {DURATION_OPTIONS.map((d) => (
+                      <option key={d.key} value={d.key}>
+                        {d.key}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#31353a]">Root</span>
+                  <select
+                    value={params.rootNote}
+                    onChange={(e) => updateParam('rootNote', Number(e.target.value))}
+                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                  >
+                    {ROOT_NAMES.map((r, idx) => (
+                      <option key={r} value={idx}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#31353a]">Scale</span>
+                  <select
+                    value={params.scale}
+                    onChange={(e) => updateParam('scale', e.target.value as ScaleId)}
+                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                  >
+                    {SCALES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-3 items-center justify-items-center">
+              <ToggleSwitch
+                label="DAW Sync"
+                checked={params.syncToDaw}
+                onLabel="SYNC"
+                offLabel="FREE"
+                onChange={(v) => updateParam('syncToDaw', v)}
+              />
+              <RotaryKnob
+                label="Tempo"
+                value={params.bpm}
+                min={40}
+                max={240}
+                step={1}
+                defaultValue={118}
+                unit=" bpm"
+                disabled={Boolean(disabledControls.bpm)}
+                disabledReason={disabledControls.bpm}
+                rangeEnd={params.paramRanges.bpm}
+                sampledValue={sampledValues.bpm}
+                onChange={(v) => updateParam('bpm', v)}
+                onRangeChange={(end) => updateRange('bpm', end)}
+              />
+              <RotaryKnob
+                label="Speed"
+                value={params.speedMult}
+                min={0.25}
+                max={4}
+                step={0.05}
+                defaultValue={1}
+                formatValue={(v) => `${v.toFixed(2)}x`}
+                disabled={Boolean(disabledControls.speedMult)}
+                disabledReason={disabledControls.speedMult}
+                rangeEnd={params.paramRanges.speedMult}
+                sampledValue={sampledValues.speedMult}
+                onChange={(v) => updateParam('speedMult', v)}
+                onRangeChange={(end) => updateRange('speedMult', end)}
+              />
+              <RotaryKnob
+                label="Notes"
+                value={params.noteCount}
+                min={1}
+                max={16}
+                step={1}
+                defaultValue={8}
+                disabled={Boolean(disabledControls.noteCount)}
+                disabledReason={disabledControls.noteCount}
+                rangeEnd={params.paramRanges.noteCount}
+                sampledValue={sampledValues.noteCount}
+                onChange={(v) => updateParam('noteCount', v)}
+                onRangeChange={(end) => updateRange('noteCount', end)}
+              />
+              <RotaryKnob
+                label="Base Oct"
+                value={params.baseOctave}
+                min={1}
+                max={6}
+                step={1}
+                defaultValue={3}
+                formatValue={(v) => `C${Math.round(v)}`}
+                disabled={Boolean(disabledControls.baseOctave)}
+                disabledReason={disabledControls.baseOctave}
+                rangeEnd={params.paramRanges.baseOctave}
+                sampledValue={sampledValues.baseOctave}
+                onChange={(v) => updateParam('baseOctave', v)}
+                onRangeChange={(end) => updateRange('baseOctave', end)}
+              />
+              <RotaryKnob
+                label="Oct Range"
+                value={params.octaveRange}
+                min={1}
+                max={5}
+                step={1}
+                defaultValue={2}
+                formatValue={(v) => `${Math.round(v)} oct`}
+                disabled={Boolean(disabledControls.octaveRange)}
+                disabledReason={disabledControls.octaveRange}
+                rangeEnd={params.paramRanges.octaveRange}
+                sampledValue={sampledValues.octaveRange}
+                onChange={(v) => updateParam('octaveRange', v)}
+                onRangeChange={(end) => updateRange('octaveRange', end)}
+              />
+              <RotaryKnob
+                label="Gravity"
+                value={params.gravity}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.58}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                disabled={Boolean(disabledControls.gravity)}
+                disabledReason={disabledControls.gravity}
+                rangeEnd={params.paramRanges.gravity}
+                sampledValue={sampledValues.gravity}
+                onChange={(v) => updateParam('gravity', v)}
+                onRangeChange={(end) => updateRange('gravity', end)}
+              />
+              <RotaryKnob
+                label="Damping"
+                value={params.friction}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.2}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                disabled={Boolean(disabledControls.friction)}
+                disabledReason={disabledControls.friction}
+                rangeEnd={params.paramRanges.friction}
+                sampledValue={sampledValues.friction}
+                onChange={(v) => updateParam('friction', v)}
+                onRangeChange={(end) => updateRange('friction', end)}
+              />
+              <RotaryKnob
+                label="Chaos"
+                value={params.chaos}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.34}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                disabled={Boolean(disabledControls.chaos)}
+                disabledReason={disabledControls.chaos}
+                rangeEnd={params.paramRanges.chaos}
+                sampledValue={sampledValues.chaos}
+                onChange={(v) => updateParam('chaos', v)}
+                onRangeChange={(end) => updateRange('chaos', end)}
+              />
+            </div>
+          </section>
+
+          {/* Bottom Split: Section 2 (Articulation & Expression) + Section 3 (Evolution, Loop Capture & Logic) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+            {/* Section 2: Articulation & Expression */}
+            <section className="xl:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 pb-2 mb-3 border-b border-[#9da3ab]">
+                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+                  Articulation & Expression
+                </h2>
+                <span className="font-mono-tech text-[10px] text-[#454a52]">
+                  Right-drag dial for random range · &gt;100% Gate = legato
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 items-center justify-items-center">
+                <RotaryKnob
+                  label="Gate Length"
+                  value={params.gateLengthPct}
+                  min={5}
+                  max={150}
+                  step={1}
+                  defaultValue={78}
+                  formatValue={(v) => `${Math.round(v)}%`}
+                  rangeEnd={params.paramRanges.gateLengthPct}
+                  sampledValue={sampledValues.gateLengthPct}
+                  onChange={(v) => updateParam('gateLengthPct', v)}
+                  onRangeChange={(end) => updateRange('gateLengthPct', end)}
+                />
+                <RotaryKnob
+                  label="Velocity"
+                  value={params.velocityBase}
+                  min={1}
+                  max={127}
+                  step={1}
+                  defaultValue={98}
+                  rangeEnd={params.paramRanges.velocityBase}
+                  sampledValue={sampledValues.velocityBase}
+                  onChange={(v) => updateParam('velocityBase', v)}
+                  onRangeChange={(end) => updateRange('velocityBase', end)}
+                />
+                <RotaryKnob
+                  label="Vel Variety"
+                  value={params.velocityVariety}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={0.28}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  rangeEnd={params.paramRanges.velocityVariety}
+                  sampledValue={sampledValues.velocityVariety}
+                  onChange={(v) => updateParam('velocityVariety', v)}
+                  onRangeChange={(end) => updateRange('velocityVariety', end)}
+                />
+                <RotaryKnob
+                  label="Ratchet Prob"
+                  value={params.ratchetProb}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={0.22}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  rangeEnd={params.paramRanges.ratchetProb}
+                  sampledValue={sampledValues.ratchetProb}
+                  onChange={(v) => updateParam('ratchetProb', v)}
+                  onRangeChange={(end) => updateRange('ratchetProb', end)}
+                />
+                <RotaryKnob
+                  label="Glide / Slide"
+                  value={params.glideAmount}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={0.24}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  rangeEnd={params.paramRanges.glideAmount}
+                  sampledValue={sampledValues.glideAmount}
+                  onChange={(v) => updateParam('glideAmount', v)}
+                  onRangeChange={(end) => updateRange('glideAmount', end)}
+                />
+              </div>
+
+              <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-3">
+                {/* Ratchet Multiplier Selector */}
+                <div className="flex items-center gap-2">
+                  <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
+                    Ratchets
+                  </span>
+                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                    {([1, 2, 3, 4] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => updateParam('ratchetCount', r)}
+                        className={`px-2.5 py-1 text-[11px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          params.ratchetCount === r
+                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                            : 'text-[#282b30] hover:bg-[#b8bec5]'
+                        }`}
+                      >
+                        {r}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Binary Accent Toggle */}
+                <ToggleSwitch
+                  label="Accent Mode"
+                  checked={params.accentMode}
+                  onLabel="BINARY"
+                  offLabel="HUMAN"
+                  onChange={(v) => updateParam('accentMode', v)}
+                />
+              </div>
+            </section>
+
+            {/* Section 3: Evolution, Loop Capture & Boolean Logic */}
+            <section className="xl:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 pb-2 mb-3 border-b border-[#9da3ab]">
+                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+                  Evolution, Loop Capture & Boolean Logic
+                </h2>
+                <span className="font-mono-tech text-[10.5px] text-[#454a52]">
+                  Buffer: {loopInfo.captured} notes
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <RotaryKnob
+                  label="Mutation Rate"
+                  value={params.mutationRate}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={0.18}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => updateParam('mutationRate', v)}
+                />
+
+                {/* Loop Capture Freeze Controls */}
+                <div className="flex flex-col gap-2 flex-1 min-w-[205px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
+                      Looper Window
+                    </span>
+                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                      {([1, 2, 4, 8] as const).map((bars) => (
+                        <button
+                          key={bars}
+                          type="button"
+                          onClick={() => updateParam('loopBars', bars)}
+                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                            params.loopBars === bars
+                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                              : 'text-[#282b30] hover:bg-[#b8bec5]'
+                          }`}
+                        >
+                          {bars}B
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Loop Buffer Progress Bar */}
+                  <div className="h-2 w-full rounded-[2px] bg-[#1b1e22] border border-[#5f656d] overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-75 ${
+                        params.loopFrozen ? 'bg-[#60a5fa]' : 'bg-[#d98722]'
+                      }`}
+                      style={{ width: `${Math.round(loopInfo.progress * 100)}%` }}
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => updateParam('loopFrozen', !params.loopFrozen)}
+                      className={`flex-1 py-1.5 px-3 rounded-[3px] text-[11px] font-mono-tech font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                        params.loopFrozen
+                          ? 'bg-[#1d4ed8] text-white border-[#1e3a8a]'
+                          : 'bg-[#cfd3d9] hover:bg-[#dde0e5] text-[#1d2024] border-[#737981]'
+                      }`}
+                    >
+                      {params.loopFrozen ? 'Unfreeze Loop' : 'Freeze Capture'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearLoopBuffer}
+                      className="py-1.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech font-semibold bg-[#c2c6cc] hover:bg-[#d1d5db] text-[#282b30] border border-[#787e86] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {/* Internal Synth Monitor Volume */}
+                <RotaryKnob
+                  label="Monitor Vol"
+                  value={params.masterVolume}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  defaultValue={0.72}
+                  size="sm"
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(v) => updateParam('masterVolume', v)}
+                />
+              </div>
+
+              {/* Boolean Logic Gates + Gate Types + Poly/Mono Voicing */}
+              <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Logic</span>
+                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                    {(['OFF', 'AND', 'OR', 'XOR'] as LogicGateMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => updateParam('logicMode', mode)}
+                        className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          params.logicMode === mode
+                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                            : 'text-[#282b30] hover:bg-[#b8bec5]'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Gate Type</span>
+                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                    {(['Single', 'Multiple', 'Hold'] as GateTriggerType[]).map((gt) => (
+                      <button
+                        key={gt}
+                        type="button"
+                        onClick={() => updateParam('gateType', gt)}
+                        className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          params.gateType === gt
+                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                            : 'text-[#282b30] hover:bg-[#b8bec5]'
+                        }`}
+                      >
+                        {gt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Voicing</span>
+                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                    {(
+                      [
+                        { id: 'polyphonic', label: 'Poly' },
+                        { id: 'monophonic', label: 'Mono' },
+                      ] as { id: VoicingMode; label: string }[]
+                    ).map((vm) => (
+                      <button
+                        key={vm.id}
+                        type="button"
+                        onClick={() => updateParam('voicingMode', vm.id)}
+                        className={`px-2.5 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          params.voicingMode === vm.id
+                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                            : 'text-[#282b30] hover:bg-[#b8bec5]'
+                        }`}
+                      >
+                        {vm.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        {/* Right Oiled Walnut Cheek */}
+        <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
+      </main>
+
+      <CodeExportModal open={showCodeModal} onClose={() => setShowCodeModal(false)} />
+    </div>
+  );
+}

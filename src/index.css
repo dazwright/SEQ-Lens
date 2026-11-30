@@ -1,0 +1,147 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Barlow Condensed', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #171513;
+    background-image: radial-gradient(circle at 50% 0%, #2a2520 0%, #141210 78%);
+    color: #1d1c1a;
+    min-height: 100vh;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 1970s Horizontal Brushed Aluminum / Steel Faceplate */
+.brushed-steel {
+  background-color: #cfd2d6;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.14) 0px,
+      rgba(255, 255, 255, 0.14) 1px,
+      rgba(0, 0, 0, 0.035) 1px,
+      rgba(0, 0, 0, 0.035) 2px
+    ),
+    linear-gradient(
+      180deg,
+      #e4e6e9 0%,
+      #cfd3d8 14%,
+      #c5c9cf 52%,
+      #d6d9dd 86%,
+      #b7bcc3 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.28),
+    0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+.brushed-steel-recessed {
+  background-color: #c2c6cc;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.09) 0px,
+      rgba(255, 255, 255, 0.09) 1px,
+      rgba(0, 0, 0, 0.03) 1px,
+      rgba(0, 0, 0, 0.03) 2px
+    ),
+    linear-gradient(180deg, #bcc0c6 0%, #c8ccd2 50%, #c1c5cb 100%);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.55);
+}
+
+/* 1970s Oiled Walnut Side Cheeks */
+.walnut-cheek {
+  background-color: #4b2d1a;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(24, 10, 3, 0.25) 0px,
+      rgba(24, 10, 3, 0.25) 2px,
+      rgba(122, 74, 41, 0.14) 3px,
+      rgba(122, 74, 41, 0.14) 7px,
+      rgba(32, 15, 6, 0.18) 8px,
+      rgba(32, 15, 6, 0.18) 11px
+    ),
+    linear-gradient(180deg, #623b22 0%, #492a17 45%, #371e10 100%);
+  box-shadow:
+    inset 1px 0 0 rgba(255, 220, 185, 0.18),
+    inset -2px 0 6px rgba(0, 0, 0, 0.55);
+}
+
+/* Machined Conical Aluminum Knob Cap */
+.aluminum-knob-cap {
+  background:
+    conic-gradient(
+      from 35deg,
+      #eceff2 0deg,
+      #b4b9c0 55deg,
+      #f5f7f9 125deg,
+      #8e949d 205deg,
+      #dde1e6 285deg,
+      #eceff2 360deg
+    );
+  box-shadow:
+    0 5px 10px rgba(0, 0, 0, 0.42),
+    0 2px 3px rgba(0, 0, 0, 0.3),
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.4);
+}
+
+/* Dark Recessed Smoked-Glass CRT Lens */
+.crt-bezel {
+  background: linear-gradient(180deg, #1b1d1f 0%, #0d0f11 100%);
+  box-shadow:
+    inset 0 3px 10px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+/* Backlit Warm 70s VU Meter Glass */
+.vu-window {
+  background: radial-gradient(ellipse at 50% 85%, #ffe6a8 0%, #e7be6a 62%, #b58435 100%);
+  box-shadow:
+    inset 0 2px 6px rgba(35, 18, 0, 0.65),
+    inset 0 0 16px rgba(255, 210, 110, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+/* Engraved Screw Head */
+.chassis-screw {
+  background: radial-gradient(circle at 35% 35%, #eef0f2 0%, #9ea4ac 65%, #656b73 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.8),
+    0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Custom Hairline Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #1a1918;
+}
+::-webkit-scrollbar-thumb {
+  background: #4e4a44;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #6e675e;
+}

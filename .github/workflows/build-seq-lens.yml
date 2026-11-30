@@ -1,0 +1,162 @@
+name: Build SEQ Lens (Daz Corp) — macOS PKG/AU/VST3 & Windows VST3
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+env:
+  PLUGIN_NAME: "SEQ Lens"
+  COMPANY_NAME: "Daz Corp"
+  BUNDLE_ID: "com.dazcorp.seqlens"
+  PLUGIN_VERSION: "1.0.0"
+
+jobs:
+  build-macos:
+    name: macOS Universal (AU + VST3 + PKG)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (macOS Universal arm64 + x86_64)
+        run: |
+          cmake -S juce -B build-macos \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build AU, VST3, and Standalone
+        run: |
+          cmake --build build-macos --config Release --target SEQLens_AU SEQLens_VST3 SEQLens_Standalone --parallel $(sysctl -n hw.ncpu)
+
+      - name: Verify Universal Binaries
+        run: |
+          ARTEFACTS="build-macos/SEQLens_artefacts/Release"
+          lipo -info "${ARTEFACTS}/AU/${PLUGIN_NAME}.component/Contents/MacOS/${PLUGIN_NAME}"
+          lipo -info "${ARTEFACTS}/VST3/${PLUGIN_NAME}.vst3/Contents/MacOS/${PLUGIN_NAME}"
+
+      - name: Stage macOS Installer Payload & Build .pkg
+        run: |
+          ARTEFACTS="build-macos/SEQLens_artefacts/Release"
+          mkdir -p pkg-stage/au/Library/Audio/Plug-Ins/Components
+          mkdir -p pkg-stage/vst3/Library/Audio/Plug-Ins/VST3
+          mkdir -p pkg-out
+
+          cp -R "${ARTEFACTS}/AU/${PLUGIN_NAME}.component" pkg-stage/au/Library/Audio/Plug-Ins/Components/
+          cp -R "${ARTEFACTS}/VST3/${PLUGIN_NAME}.vst3" pkg-stage/vst3/Library/Audio/Plug-Ins/VST3/
+
+          pkgbuild \
+            --root pkg-stage/au \
+            --identifier "${BUNDLE_ID}.au.pkg" \
+            --version "${PLUGIN_VERSION}" \
+            --install-location "/" \
+            pkg-out/SEQLens-AU.pkg
+
+          pkgbuild \
+            --root pkg-stage/vst3 \
+            --identifier "${BUNDLE_ID}.vst3.pkg" \
+            --version "${PLUGIN_VERSION}" \
+            --install-location "/" \
+            pkg-out/SEQLens-VST3.pkg
+
+          cat << 'EOF' > pkg-out/distribution.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <installer-gui-script minSpecVersion="1">
+              <title>SEQ Lens by Daz Corp</title>
+              <organization>com.dazcorp</organization>
+              <domains enable_localSystem="true"/>
+              <options customize="always" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+              <choices-outline>
+                  <line choice="choice_au"/>
+                  <line choice="choice_vst3"/>
+              </choices-outline>
+              <choice id="choice_au" title="Audio Unit (AU MIDI FX)" description="Installs SEQ Lens.component for Logic Pro and AU hosts.">
+                  <pkg-ref id="com.dazcorp.seqlens.au.pkg"/>
+              </choice>
+              <choice id="choice_vst3" title="VST3 Plugin" description="Installs SEQ Lens.vst3 for Ableton Live, Cubase, Reaper, and VST3 hosts.">
+                  <pkg-ref id="com.dazcorp.seqlens.vst3.pkg"/>
+              </choice>
+              <pkg-ref id="com.dazcorp.seqlens.au.pkg" version="1.0.0" onConclusion="none">SEQLens-AU.pkg</pkg-ref>
+              <pkg-ref id="com.dazcorp.seqlens.vst3.pkg" version="1.0.0" onConclusion="none">SEQLens-VST3.pkg</pkg-ref>
+          </installer-gui-script>
+          EOF
+
+          productbuild \
+            --distribution pkg-out/distribution.xml \
+            --package-path pkg-out \
+            "pkg-out/SEQ-Lens-DazCorp-macOS-Universal.pkg"
+
+          # Bundle standalone archives of AU and VST3 for direct drag-and-drop installs
+          ditto -c -k --sequesterRsrc --keepParent "${ARTEFACTS}/VST3/${PLUGIN_NAME}.vst3" "pkg-out/SEQ-Lens-DazCorp-macOS-VST3.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${ARTEFACTS}/AU/${PLUGIN_NAME}.component" "pkg-out/SEQ-Lens-DazCorp-macOS-AU.zip"
+
+      - name: Upload macOS PKG, AU, and VST3 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SEQ-Lens-DazCorp-macOS
+          path: |
+            pkg-out/SEQ-Lens-DazCorp-macOS-Universal.pkg
+            pkg-out/SEQ-Lens-DazCorp-macOS-VST3.zip
+            pkg-out/SEQ-Lens-DazCorp-macOS-AU.zip
+
+  build-windows:
+    name: Windows x64 (VST3)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (Windows x64 MSVC)
+        run: |
+          cmake -S juce -B build-win -G "Visual Studio 17 2022" -A x64
+
+      - name: Build VST3 and Standalone
+        run: |
+          cmake --build build-win --config Release --target SEQLens_VST3 SEQLens_Standalone --parallel
+
+      - name: Package Windows VST3
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path win-out | Out-Null
+          $vstPath = "build-win/SEQLens_artefacts/Release/VST3/SEQ Lens.vst3"
+          Compress-Archive -Path $vstPath -DestinationPath "win-out/SEQ-Lens-DazCorp-Windows-x64-VST3.zip" -Force
+
+      - name: Upload Windows VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SEQ-Lens-DazCorp-Windows-VST3
+          path: win-out/SEQ-Lens-DazCorp-Windows-x64-VST3.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build-macos, build-windows ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: SEQ-Lens-DazCorp-macOS
+          path: release-files
+
+      - name: Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: SEQ-Lens-DazCorp-Windows-VST3
+          path: release-files
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
+          generate_release_notes: true
