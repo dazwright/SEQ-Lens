@@ -23,7 +23,8 @@ import {
   WallOrder,
 } from './engine/types';
 import { ROOT_NAMES, SCALES } from './engine/scales';
-import { PhysicsSequencerEngine } from './engine/physicsSequencers';
+import { buildChordBlocksFromPreset, CHORD_PROGRESSION_PRESETS } from './engine/chords';
+import { applyMonophonicChoke, PhysicsSequencerEngine } from './engine/physicsSequencers';
 import { AnalogSynthAndMidi } from './engine/audioSynth';
 import { RotaryKnob } from './components/RotaryKnob';
 import { ToggleSwitch } from './components/ToggleSwitch';
@@ -38,6 +39,8 @@ import {
   getWallControlTooltips,
 } from './engine/tooltips';
 
+const CHORD_PRESET_BY_ID = new Map(CHORD_PROGRESSION_PRESETS.map((p) => [p.id, p]));
+
 export default function App() {
   const [params, setParams] = useState<SeqLensParams>(DEFAULT_PARAMS);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -46,6 +49,7 @@ export default function App() {
   const [loopInfo, setLoopInfo] = useState({ captured: 0, progress: 0 });
   const [playheadBeat, setPlayheadBeat] = useState(0);
   const [chordGridExpanded, setChordGridExpanded] = useState(false);
+  const [selectedChordPresetId, setSelectedChordPresetId] = useState('');
   const [sampledValues, setSampledValues] = useState<Partial<Record<RangeableParamKey, number>>>({});
   const [showCodeModal, setShowCodeModal] = useState(false);
 
@@ -122,26 +126,65 @@ export default function App() {
     });
   }, []);
 
-  const handleChangeChordBars = useCallback((nextBars: ChordGridBars) => {
-    setParams((prev) => {
-      const clampedChords: ChordBlock[] = [];
-      for (const ch of prev.chords) {
-        if (ch.startBar >= nextBars) continue;
-        const maxLen = nextBars - ch.startBar;
-        clampedChords.push({
-          ...ch,
-          lengthBars: Math.max(1, Math.min(ch.lengthBars, maxLen)),
-        });
-      }
-      return {
-        ...prev,
-        chordGridBars: nextBars,
-        chords: clampedChords,
-      };
-    });
+  const handleSelectChordPreset = useCallback((presetId: string) => {
+    const preset = CHORD_PRESET_BY_ID.get(presetId);
+    if (!preset) return;
+    setSelectedChordPresetId(preset.id);
+    setParams((prev) => ({
+      ...prev,
+      chords: buildChordBlocksFromPreset(preset, prev.rootNote, prev.chordGridBars),
+    }));
   }, []);
 
+  const handleChangeRootNote = useCallback(
+    (nextRoot: number) => {
+      setParams((prev) => {
+        const preset = selectedChordPresetId ? CHORD_PRESET_BY_ID.get(selectedChordPresetId) : undefined;
+        if (preset) {
+          return {
+            ...prev,
+            rootNote: nextRoot,
+            chords: buildChordBlocksFromPreset(preset, nextRoot, prev.chordGridBars),
+          };
+        }
+        return { ...prev, rootNote: nextRoot };
+      });
+    },
+    [selectedChordPresetId]
+  );
+
+  const handleChangeChordBars = useCallback(
+    (nextBars: ChordGridBars) => {
+      setParams((prev) => {
+        const preset = selectedChordPresetId ? CHORD_PRESET_BY_ID.get(selectedChordPresetId) : undefined;
+        if (preset) {
+          return {
+            ...prev,
+            chordGridBars: nextBars,
+            chords: buildChordBlocksFromPreset(preset, prev.rootNote, nextBars),
+          };
+        }
+        const clampedChords: ChordBlock[] = [];
+        for (const ch of prev.chords) {
+          if (ch.startBar >= nextBars) continue;
+          const maxLen = nextBars - ch.startBar;
+          clampedChords.push({
+            ...ch,
+            lengthBars: Math.max(1, Math.min(ch.lengthBars, maxLen)),
+          });
+        }
+        return {
+          ...prev,
+          chordGridBars: nextBars,
+          chords: clampedChords,
+        };
+      });
+    },
+    [selectedChordPresetId]
+  );
+
   const handleChangeChords = useCallback((nextChords: ChordBlock[]) => {
+    setSelectedChordPresetId('');
     setParams((prev) => ({ ...prev, chords: nextChords }));
   }, []);
 
@@ -167,12 +210,7 @@ export default function App() {
         for (const ev of newEvents) {
           // In Monophonic mode, visually choke the previous bar on the MIDI Lens so bars never overlap
           if (p.voicingMode === 'monophonic' && recentEventsRef.current.length > 0) {
-            const prev = recentEventsRef.current[recentEventsRef.current.length - 1];
-            const elapsedSec = Math.max(0.015, ev.simTimeSec - prev.simTimeSec);
-            const prevEffectiveSec = prev.durationSec * (prev.gatePct / 100);
-            if (prevEffectiveSec > elapsedSec) {
-              prev.durationSec = elapsedSec / Math.max(0.05, prev.gatePct / 100);
-            }
+            applyMonophonicChoke(recentEventsRef.current[recentEventsRef.current.length - 1], ev.simTimeSec);
           }
 
           recentEventsRef.current.push(ev);
@@ -229,8 +267,15 @@ export default function App() {
     engineRef.current?.reset();
     recentEventsRef.current = [];
     setLastEvent(null);
+    setPlayheadBeat(0);
     updateParam('loopFrozen', false);
   };
+
+  const handleSeekBar = useCallback((barIndex: number) => {
+    const targetBeat = Math.max(0, barIndex) * 4;
+    engineRef.current?.setBeatPosition(targetBeat);
+    setPlayheadBeat(targetBeat);
+  }, []);
 
   const handleClearLoopBuffer = () => {
     engineRef.current?.clearLoopBuffer();
@@ -259,6 +304,22 @@ export default function App() {
           Preview Host · Right-click and drag any Clock, Pitch, or Articulation dial to assign a random range
         </span>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 mr-1">
+            <span className="font-mono-tech text-[11px] text-[#9b958d]">DAW Bar</span>
+            <select
+              value={Math.floor((((playheadBeat + 1e-6) % (params.chordGridBars * 4)) + params.chordGridBars * 4) % (params.chordGridBars * 4) / 4)}
+              onChange={(e) => handleSeekBar(Number(e.target.value))}
+              title="Jump simulated DAW playhead to a specific bar before or during playback"
+              className="bg-[#252321] text-[#f3be59] font-mono-tech text-[11px] px-2 py-1.5 rounded-[3px] border border-[#45403b] cursor-pointer"
+            >
+              {Array.from({ length: params.chordGridBars }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  Bar {idx + 1}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <label className="flex items-center gap-1.5 mr-1">
             <span className="font-mono-tech text-[11px] text-[#9b958d]">Preview Voice</span>
             <select
@@ -539,11 +600,15 @@ export default function App() {
               beatPosition={playheadBeat}
               fallbackRoot={params.rootNote}
               fallbackScale={params.scale}
+              selectedPresetId={selectedChordPresetId}
+              onSelectPreset={handleSelectChordPreset}
               onChangeTotalBars={handleChangeChordBars}
               onChangeMatchMode={(m: ChordMatchMode) => updateParam('chordMatchMode', m)}
               onChangeChords={handleChangeChords}
+              onSeekBar={handleSeekBar}
               barsTooltip={ctrlTooltips.chordGridBars}
               matchModeTooltip={ctrlTooltips.chordMatchMode}
+              presetTooltip={ctrlTooltips.chordProgressionPreset}
             />
           )}
 
@@ -583,7 +648,7 @@ export default function App() {
                     <span className="text-[10.5px] font-semibold text-[#31353a]">Root</span>
                     <select
                       value={params.rootNote}
-                      onChange={(e) => updateParam('rootNote', Number(e.target.value))}
+                      onChange={(e) => handleChangeRootNote(Number(e.target.value))}
                       className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
                     >
                       {ROOT_NAMES.map((r, idx) => (

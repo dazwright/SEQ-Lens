@@ -68,6 +68,7 @@ private:
     void updateRangeSummaryButton();
     void updateWallControlStates();
     void clearAllParameterRanges();
+    void rebuildChassisBackground();
 
     SEQLensAudioProcessor& processorRef;
     AnalogLookAndFeel analogLnf;
@@ -122,6 +123,7 @@ private:
     std::array<WallControlGroup, 4> wallGroups;
 
     // Cached panel geometry computed in resized() and painted in paint()
+    juce::Image chassisBgCache;
     int headerDividerY = 54;
     bool showRicochetPanel = false;
     bool showChordPanel = false;

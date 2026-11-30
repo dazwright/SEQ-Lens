@@ -2,6 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "AnalogLookAndFeel.h"
 #include "ScaleQuantizer.h"
 #include <array>
 #include <atomic>
@@ -154,6 +155,138 @@ inline ParsedChordInfo parseChordSymbol(const juce::String& rawName)
     return info;
 }
 
+struct ProgressionStep
+{
+    int semitoneOffset = 0;
+    const char* suffix = "";
+    int bars = 2;
+    bool preferFlat = false;
+};
+
+struct ProgressionPreset
+{
+    const char* category = "";
+    const char* roman = "";
+    const char* name = "";
+    bool isMinorTonic = false;
+    int stepCount = 4;
+    std::array<ProgressionStep, 4> steps {};
+};
+
+inline const std::array<const char*, 5>& getChordProgressionCategories() noexcept
+{
+    static const std::array<const char*, 5> kCategories = {
+        "Pop & Anthem",
+        "Minor, Dark & Electronic",
+        "Modal, Rock & Indie",
+        "Jazz, Lo-Fi & Neo-Soul",
+        "Andalusian Cadence"
+    };
+    return kCategories;
+}
+
+inline const std::array<ProgressionPreset, 17>& getChordProgressionPresets() noexcept
+{
+    static const std::array<ProgressionPreset, 17> kPresets = {{
+        // 1. Pop & Anthem
+        { "Pop & Anthem", "I - V - vi - IV", "Pop Anthem (Axis)", false, 4, {{
+            { 0, "", 2, false }, { 7, "", 2, false }, { 9, "m", 2, false }, { 5, "", 2, false }
+        }} },
+        { "Pop & Anthem", "vi - IV - I - V", "Minor-Start Pop Loop", false, 4, {{
+            { 9, "m", 2, false }, { 5, "", 2, false }, { 0, "", 2, false }, { 7, "", 2, false }
+        }} },
+        { "Pop & Anthem", "I - vi - IV - V", "1950s Doo-Wop", false, 4, {{
+            { 0, "", 2, false }, { 9, "m", 2, false }, { 5, "", 2, false }, { 7, "", 2, false }
+        }} },
+        { "Pop & Anthem", "I - IV - vi - V", "Upbeat Rock / Pop", false, 4, {{
+            { 0, "", 2, false }, { 5, "", 2, false }, { 9, "m", 2, false }, { 7, "", 2, false }
+        }} },
+
+        // 2. Minor, Dark & Electronic
+        { "Minor, Dark & Electronic", "i - VI - III - VII", "Synthwave / Trance Epic", true, 4, {{
+            { 0, "m", 2, false }, { 8, "", 2, true }, { 3, "", 2, true }, { 10, "", 2, true }
+        }} },
+        { "Minor, Dark & Electronic", "i - VII - VI - VII", "Driving Watchtower", true, 4, {{
+            { 0, "m", 2, false }, { 10, "", 2, true }, { 8, "", 2, true }, { 10, "", 2, true }
+        }} },
+        { "Minor, Dark & Electronic", "i - iv - v", "Minor Blues (Natural)", true, 3, {{
+            { 0, "m", 4, false }, { 5, "m", 2, false }, { 7, "m", 2, false }, { 0, "", 0, false }
+        }} },
+        { "Minor, Dark & Electronic", "i - iv - V", "Minor Blues (Harmonic V)", true, 3, {{
+            { 0, "m", 4, false }, { 5, "m", 2, false }, { 7, "", 2, false }, { 0, "", 0, false }
+        }} },
+        { "Minor, Dark & Electronic", "i - VI - iv - V", "Dramatic Cinematic Minor", true, 4, {{
+            { 0, "m", 2, false }, { 8, "", 2, true }, { 5, "m", 2, false }, { 7, "", 2, false }
+        }} },
+
+        // 3. Modal, Rock & Indie
+        { "Modal, Rock & Indie", "I - bVII - IV - I", "Mixolydian Rock", false, 4, {{
+            { 0, "", 2, false }, { 10, "", 2, true }, { 5, "", 2, false }, { 0, "", 2, false }
+        }} },
+        { "Modal, Rock & Indie", "I - III - IV - iv", "Bittersweet Indie (Creep)", false, 4, {{
+            { 0, "", 2, false }, { 4, "", 2, false }, { 5, "", 2, false }, { 5, "m", 2, false }
+        }} },
+        { "Modal, Rock & Indie", "i - IV", "Dorian Groove Vamp", true, 2, {{
+            { 0, "m", 2, false }, { 5, "", 2, false }, { 0, "", 0, false }, { 0, "", 0, false }
+        }} },
+
+        // 4. Jazz, Lo-Fi & Neo-Soul
+        { "Jazz, Lo-Fi & Neo-Soul", "ii7 - V7 - Imaj7", "Jazz ii-V-I Cadence", false, 3, {{
+            { 2, "m7", 2, false }, { 7, "7", 2, false }, { 0, "maj7", 4, false }, { 0, "", 0, false }
+        }} },
+        { "Jazz, Lo-Fi & Neo-Soul", "Imaj7 - vi7 - ii7 - V7", "Rhythm Changes Turnaround", false, 4, {{
+            { 0, "maj7", 2, false }, { 9, "m7", 2, false }, { 2, "m7", 2, false }, { 7, "7", 2, false }
+        }} },
+        { "Jazz, Lo-Fi & Neo-Soul", "iv7 - bVII7 - Imaj7", "Neo-Soul Backdoor", false, 3, {{
+            { 5, "m7", 2, false }, { 10, "7", 2, true }, { 0, "maj7", 4, false }, { 0, "", 0, false }
+        }} },
+        { "Jazz, Lo-Fi & Neo-Soul", "ii7 - V7 - iii7 - VI7", "Lo-Fi Circular Turnaround", false, 4, {{
+            { 2, "m7", 2, false }, { 7, "7", 2, false }, { 4, "m7", 2, false }, { 9, "7", 2, false }
+        }} },
+
+        // 5. Andalusian Cadence
+        { "Andalusian Cadence", "i - bVII - bVI - V", "Andalusian Descent", true, 4, {{
+            { 0, "m", 2, false }, { 10, "", 2, true }, { 8, "", 2, true }, { 7, "", 2, false }
+        }} }
+    }};
+    return kPresets;
+}
+
+inline juce::String formatChordNoteForKey(int tonicSemitone,
+                                          int semitoneOffset,
+                                          bool isMinorTonic,
+                                          bool preferFlat)
+{
+    const int tonic = ((tonicSemitone % 12) + 12) % 12;
+    const int note = (tonic + ((semitoneOffset % 12) + 12)) % 12;
+
+    bool useSharps = false;
+    if (!preferFlat)
+    {
+        if (isMinorTonic)
+            useSharps = (tonic == 1 || tonic == 4 || tonic == 6 || tonic == 8 || tonic == 11);
+        else
+            useSharps = (tonic == 2 || tonic == 4 || tonic == 6 || tonic == 7 || tonic == 9 || tonic == 11);
+    }
+
+    return juce::String(useSharps ? ScaleQuantizer::kSharpNoteNames[note]
+                                  : ScaleQuantizer::kFlatNoteNames[note]);
+}
+
+inline juce::String buildProgressionChordSummary(const ProgressionPreset& preset, int rootSemitone)
+{
+    juce::String out;
+    for (int i = 0; i < preset.stepCount; ++i)
+    {
+        if (i > 0)
+            out += " - ";
+        const auto& step = preset.steps[static_cast<size_t>(i)];
+        out += formatChordNoteForKey(rootSemitone, step.semitoneOffset, preset.isMinorTonic, step.preferFlat);
+        out += step.suffix;
+    }
+    return out;
+}
+
 /**
  * Fixed-size POD chord block safe for lock-free audio thread transfer.
  */
@@ -196,14 +329,28 @@ struct ChordTrackSnapshot
     std::array<ChordSlot, kMaxChords> slots {};
     uint32_t revision = 0;
 
+    double getWrappedBeat(double beatPosition) const noexcept
+    {
+        if (beatPosition > -1e-4 && beatPosition < 0.0)
+            beatPosition = 0.0;
+        const int safeBars = juce::jmax(1, totalBars);
+        const double totalBeats = static_cast<double>(safeBars) * 4.0;
+        double wrapped = std::fmod(beatPosition + 1e-6, totalBeats);
+        if (wrapped < 0.0)
+            wrapped += totalBeats;
+        return wrapped;
+    }
+
     int getBarIndexForBeat(double beatPosition) const noexcept
     {
         const int safeBars = juce::jmax(1, totalBars);
-        const double totalBeats = static_cast<double>(safeBars) * 4.0;
-        double wrapped = std::fmod(beatPosition, totalBeats);
-        if (wrapped < 0.0)
-            wrapped += totalBeats;
-        return juce::jlimit(0, safeBars - 1, static_cast<int>(std::floor(wrapped * 0.25)));
+        return juce::jlimit(0, safeBars - 1, static_cast<int>(std::floor(getWrappedBeat(beatPosition) * 0.25)));
+    }
+
+    float getNormalizedPlayhead(double beatPosition) const noexcept
+    {
+        const double totalBeats = static_cast<double>(juce::jmax(1, totalBars)) * 4.0;
+        return juce::jlimit(0.0f, 1.0f, static_cast<float>(getWrappedBeat(beatPosition) / totalBeats));
     }
 
     const ChordSlot* findActiveSlot(double beatPosition) const noexcept
@@ -252,6 +399,35 @@ struct ChordTrackSnapshot
             normalized01, fallbackRoot, fallbackScale, baseOctave, octaveSpan, notePoolLimit);
     }
 };
+
+inline void populateSnapshotFromPreset(ChordTrackSnapshot& snap,
+                                       const ProgressionPreset& preset,
+                                       int rootSemitone,
+                                       int totalBars)
+{
+    snap.totalBars = (totalBars == 16 || totalBars == 32) ? totalBars : 8;
+    snap.count = 0;
+    if (preset.stepCount <= 0)
+        return;
+
+    int cursor = 0;
+    int safety = 0;
+    while (cursor < snap.totalBars && snap.count < ChordTrackSnapshot::kMaxChords && safety < 64)
+    {
+        for (int i = 0; i < preset.stepCount; ++i)
+        {
+            if (cursor >= snap.totalBars || snap.count >= ChordTrackSnapshot::kMaxChords)
+                break;
+            const auto& step = preset.steps[static_cast<size_t>(i)];
+            const int len = juce::jlimit(1, snap.totalBars - cursor, juce::jmax(1, step.bars));
+            const juce::String chordName = formatChordNoteForKey(
+                rootSemitone, step.semitoneOffset, preset.isMinorTonic, step.preferFlat) + step.suffix;
+            snap.slots[static_cast<size_t>(snap.count++)].setFromName(chordName, cursor, len);
+            cursor += len;
+        }
+        ++safety;
+    }
+}
 
 /**
  * Lock-free double-buffered Chord Progression store shared between UI/Preset thread and Audio thread.
@@ -364,6 +540,12 @@ public:
     {
         setWantsKeyboardFocus(true);
 
+        lastObservedRoot = getCurrentRootNote();
+        rebuildProgressionCombo(lastObservedRoot);
+        progressionCombo.onChange = [this] { onProgressionComboChanged(); };
+        progressionCombo.setTooltip("Popular Progressions: Select a classic chord progression transposed to the current Root key to populate the grid.");
+        addAndMakeVisible(progressionCombo);
+
         barsCombo.addItemList({ "8 Bars", "16 Bars", "32 Bars" }, 1);
         addAndMakeVisible(barsCombo);
         barsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
@@ -410,11 +592,7 @@ public:
         const double beat = beatPositionAtomic.load(std::memory_order_relaxed);
         const int totalBars = snap.totalBars;
         const int activeBar = snap.getBarIndexForBeat(beat);
-        const double totalBeats = static_cast<double>(totalBars) * 4.0;
-        double wrapped = std::fmod(beat, totalBeats);
-        if (wrapped < 0.0)
-            wrapped += totalBeats;
-        const float playheadNorm = static_cast<float>(wrapped / totalBeats);
+        const float playheadNorm = snap.getNormalizedPlayhead(beat);
 
         // Brushed-steel recessed container
         g.setColour(juce::Colour(0xffbcc1c8));
@@ -427,18 +605,26 @@ public:
         g.drawHorizontalLine(29, bounds.getX() + 10.0f, bounds.getRight() - 10.0f);
 
         // Section title & live active chord readout
+        const int titleX = static_cast<int>(bounds.getX()) + 12;
+        const int titleW = 178;
         g.setColour(juce::Colour(0xff282b2f));
-        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold)));
-        g.drawText("CHORD PROGRESSION GRID", static_cast<int>(bounds.getX()) + 12, 6, 195, 18, juce::Justification::centredLeft);
+        g.setFont(AnalogLookAndFeel::makeSansFont(11.5f, juce::Font::bold));
+        g.drawText("CHORD PROGRESSION GRID", titleX, 6, titleW, 18, juce::Justification::centredLeft, true);
 
-        juce::String status = "Bar " + juce::String(activeBar + 1) + "/" + juce::String(totalBars);
-        if (const auto* activeSlot = snap.findActiveSlot(beat))
-            status += "  |  Following: " + juce::String(activeSlot->name);
-        else
-            status += "  |  Fallback Key";
-        g.setColour(juce::Colour(0xff42474f));
-        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain)));
-        g.drawText(status, static_cast<int>(bounds.getX()) + 206, 7, 240, 17, juce::Justification::centredLeft);
+        const int statusX = titleX + titleW + 6;
+        const int rightEdge = progressionCombo.getX() > statusX ? progressionCombo.getX() - 8 : statusX + 160;
+        const int statusW = juce::jmax(0, rightEdge - statusX);
+        if (statusW >= 64)
+        {
+            juce::String status = "Bar " + juce::String(activeBar + 1) + "/" + juce::String(totalBars);
+            if (const auto* activeSlot = snap.findActiveSlot(beat))
+                status += " | " + juce::String(activeSlot->name);
+            else
+                status += " | Key";
+            g.setColour(juce::Colour(0xff42474f));
+            g.setFont(AnalogLookAndFeel::makeMonoFont(10.0f, juce::Font::plain));
+            g.drawText(status, statusX, 7, statusW, 17, juce::Justification::centredLeft, true);
+        }
 
         // Timeline bounds
         const auto ruler = rulerBounds.toFloat();
@@ -451,7 +637,7 @@ public:
         g.fillRect(ruler);
 
         const float barW = lane.getWidth() / static_cast<float>(totalBars);
-        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), totalBars == 32 ? 8.0f : 9.5f, juce::Font::bold)));
+        g.setFont(AnalogLookAndFeel::makeMonoFont(totalBars == 32 ? 8.0f : 9.5f, juce::Font::bold));
 
         for (int b = 0; b < totalBars; ++b)
         {
@@ -538,14 +724,13 @@ public:
                 g.setColour(!slot.valid ? juce::Colour(0xfffca5a5)
                             : isActiveNow ? juce::Colour(0xfffffbeb)
                                           : juce::Colour(0xffe5e9ef));
-                g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(),
-                                                       rect.getWidth() < 40.0f ? 10.0f : 12.0f, juce::Font::bold)));
+                g.setFont(AnalogLookAndFeel::makeMonoFont(rect.getWidth() < 40.0f ? 10.0f : 12.0f, juce::Font::bold));
                 g.drawText(juce::String(slot.name),
                            rect.withTrimmedBottom(rect.getHeight() * 0.36f).reduced(5.0f, 0.0f),
                            juce::Justification::centred, true);
 
                 g.setColour(juce::Colour(0xff94a3b8));
-                g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 8.5f, juce::Font::plain)));
+                g.setFont(AnalogLookAndFeel::makeMonoFont(8.5f, juce::Font::plain));
                 g.drawText(juce::String(slot.lengthBars) + "B",
                            rect.withTrimmedTop(rect.getHeight() * 0.56f),
                            juce::Justification::centred, false);
@@ -563,7 +748,7 @@ public:
 
         // Bottom hint strip
         g.setColour(juce::Colour(0xff4c5158));
-        g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 9.0f, juce::Font::plain)));
+        g.setFont(AnalogLookAndFeel::makeMonoFont(9.0f, juce::Font::plain));
         g.drawText("Click empty bar to add  |  Drag edges to resize bars  |  Double-click chord to rename (A, Am, Bm, G7, Cmaj7)  |  Click x or Del to remove",
                    static_cast<int>(bounds.getX()) + 12,
                    static_cast<int>(bounds.getBottom()) - 16,
@@ -577,15 +762,18 @@ public:
         auto area = getLocalBounds();
         auto header = area.removeFromTop(29).reduced(10, 4);
 
-        clearChordsButton.setBounds(header.removeFromRight(54));
-        header.removeFromRight(5);
-        deleteChordButton.setBounds(header.removeFromRight(62));
-        header.removeFromRight(5);
-        addChordButton.setBounds(header.removeFromRight(84));
-        header.removeFromRight(8);
-        matchModeCombo.setBounds(header.removeFromRight(108));
+        clearChordsButton.setBounds(header.removeFromRight(48));
+        header.removeFromRight(4);
+        deleteChordButton.setBounds(header.removeFromRight(54));
+        header.removeFromRight(4);
+        addChordButton.setBounds(header.removeFromRight(76));
         header.removeFromRight(6);
-        barsCombo.setBounds(header.removeFromRight(82));
+        matchModeCombo.setBounds(header.removeFromRight(98));
+        header.removeFromRight(5);
+        barsCombo.setBounds(header.removeFromRight(74));
+        header.removeFromRight(5);
+        const int progW = juce::jlimit(160, 250, header.getWidth() - 320);
+        progressionCombo.setBounds(header.removeFromRight(progW));
 
         area.removeFromBottom(16); // hint strip
         auto timeline = area.reduced(10, 4);
@@ -707,6 +895,8 @@ public:
             slot.startBar = juce::jlimit(dragMinStart, maxStart, dragOrigStartBar + deltaBars);
         }
 
+        if (deltaBars != 0)
+            clearActivePresetSelection();
         chordBuffer.publish(snap);
         repaint();
     }
@@ -750,8 +940,96 @@ private:
 
     void timerCallback() override
     {
+        const int curRoot = getCurrentRootNote();
+        if (curRoot != lastObservedRoot)
+        {
+            lastObservedRoot = curRoot;
+            rebuildProgressionCombo(curRoot);
+            if (activePresetIndex >= 0)
+                applyActivePreset(curRoot);
+        }
         if (isVisible())
             repaint();
+    }
+
+    int getCurrentRootNote() const
+    {
+        if (auto* param = apvts.getRawParameterValue("rootNote"))
+            return juce::jlimit(0, 11, static_cast<int>(param->load()));
+        return 0;
+    }
+
+    void rebuildProgressionCombo(int rootSemitone)
+    {
+        static const char* kKeyLabels[12] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+        const int safeRoot = juce::jlimit(0, 11, rootSemitone);
+
+        progressionCombo.clear(juce::dontSendNotification);
+        progressionCombo.addItem("Progressions (" + juce::String(kKeyLabels[safeRoot]) + ")...", 1);
+
+        const auto& categories = getChordProgressionCategories();
+        const auto& presets = getChordProgressionPresets();
+
+        for (const char* cat : categories)
+        {
+            progressionCombo.addSectionHeading(juce::String(cat));
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+            {
+                const auto& p = presets[static_cast<size_t>(i)];
+                if (std::strcmp(p.category, cat) == 0)
+                {
+                    const juce::String chords = buildProgressionChordSummary(p, safeRoot);
+                    const juce::String label = juce::String(p.roman) + " (" + chords + ") - " + juce::String(p.name);
+                    progressionCombo.addItem(label, i + 2);
+                }
+            }
+        }
+
+        const int targetId = (activePresetIndex >= 0 && activePresetIndex < static_cast<int>(presets.size()))
+            ? (activePresetIndex + 2)
+            : 1;
+        progressionCombo.setSelectedId(targetId, juce::dontSendNotification);
+    }
+
+    void onProgressionComboChanged()
+    {
+        const int selectedId = progressionCombo.getSelectedId();
+        if (selectedId >= 2)
+        {
+            const int presetIdx = selectedId - 2;
+            if (presetIdx >= 0 && presetIdx < static_cast<int>(getChordProgressionPresets().size()))
+            {
+                activePresetIndex = presetIdx;
+                applyActivePreset(getCurrentRootNote());
+            }
+        }
+        else
+        {
+            activePresetIndex = -1;
+        }
+    }
+
+    void applyActivePreset(int rootSemitone)
+    {
+        const auto& presets = getChordProgressionPresets();
+        if (activePresetIndex < 0 || activePresetIndex >= static_cast<int>(presets.size()))
+            return;
+
+        cancelInlineEdit();
+        auto snap = getDisplaySnapshot();
+        populateSnapshotFromPreset(snap, presets[static_cast<size_t>(activePresetIndex)], rootSemitone, snap.totalBars);
+        chordBuffer.publish(snap);
+        selectedSlotIndex = snap.count > 0 ? 0 : -1;
+        repaint();
+    }
+
+    void clearActivePresetSelection()
+    {
+        if (activePresetIndex >= 0)
+        {
+            activePresetIndex = -1;
+            progressionCombo.setSelectedId(1, juce::dontSendNotification);
+        }
     }
 
     ChordTrackSnapshot getDisplaySnapshot() const
@@ -766,6 +1044,11 @@ private:
 
     void syncGridLengthFromParam()
     {
+        if (activePresetIndex >= 0)
+        {
+            applyActivePreset(getCurrentRootNote());
+            return;
+        }
         auto snap = getDisplaySnapshot();
         chordBuffer.publish(snap);
         if (selectedSlotIndex >= snap.count)
@@ -814,6 +1097,7 @@ private:
         static const char* kSuggested[8] = { "Am", "F", "C", "G", "Dm", "Em", "Bm", "D" };
         const char* defaultName = kSuggested[snap.count % 8];
 
+        clearActivePresetSelection();
         snap.slots[static_cast<size_t>(snap.count++)].setFromName(defaultName, barIdx, span);
         chordBuffer.publish(snap);
 
@@ -866,6 +1150,7 @@ private:
             const int firstHalf = (target.lengthBars + 1) / 2;
             const int secondHalf = target.lengthBars - firstHalf;
             const int newStart = target.startBar + firstHalf;
+            clearActivePresetSelection();
             target.lengthBars = firstHalf;
             next.slots[static_cast<size_t>(next.count++)].setFromName("Am", newStart, secondHalf);
             chordBuffer.publish(next);
@@ -890,6 +1175,7 @@ private:
         if (idx < 0 || idx >= snap.count)
             return;
         cancelInlineEdit();
+        clearActivePresetSelection();
         for (int i = idx; i + 1 < snap.count; ++i)
             snap.slots[static_cast<size_t>(i)] = snap.slots[static_cast<size_t>(i + 1)];
         --snap.count;
@@ -907,6 +1193,7 @@ private:
     void clearAllChords()
     {
         cancelInlineEdit();
+        clearActivePresetSelection();
         auto snap = getDisplaySnapshot();
         snap.count = 0;
         chordBuffer.publish(snap);
@@ -943,6 +1230,8 @@ private:
             if (idx < snap.count)
             {
                 auto& s = snap.slots[static_cast<size_t>(idx)];
+                if (juce::String(s.name) != text)
+                    clearActivePresetSelection();
                 s.setFromName(text, s.startBar, s.lengthBars);
                 chordBuffer.publish(snap);
             }
@@ -961,12 +1250,13 @@ private:
     juce::AudioProcessorValueTreeState& apvts;
     std::atomic<double>& beatPositionAtomic;
 
+    juce::ComboBox progressionCombo;
     juce::ComboBox barsCombo;
     juce::ComboBox matchModeCombo;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> barsAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> matchModeAtt;
 
-    juce::TextButton addChordButton { "+ Add Chord" };
+    juce::TextButton addChordButton { "+ Add" };
     juce::TextButton deleteChordButton { "Delete" };
     juce::TextButton clearChordsButton { "Clear" };
     juce::TextEditor inlineEditor;
@@ -974,6 +1264,8 @@ private:
     juce::Rectangle<int> rulerBounds;
     juce::Rectangle<int> laneBounds;
 
+    int activePresetIndex = -1;
+    int lastObservedRoot = -1;
     int selectedSlotIndex = 0;
     int editingSlotIndex = -1;
     DragMode dragMode = DragMode::None;

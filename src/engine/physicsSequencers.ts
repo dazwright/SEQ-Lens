@@ -1,6 +1,7 @@
 import {
   CapturedLoopEvent,
   DURATION_OPTIONS,
+  DurationKey,
   GateTriggerType,
   LogicGateMode,
   MidiNoteEvent,
@@ -11,6 +12,25 @@ import {
 } from './types';
 import { midiToNoteName, quantizeNormalizedPitch } from './scales';
 import { resolveActiveHarmony } from './chords';
+
+const DURATION_BEATS_MAP: Record<DurationKey, number> = Object.fromEntries(
+  DURATION_OPTIONS.map((d) => [d.key, d.beats])
+) as Record<DurationKey, number>;
+
+export function applyMonophonicChoke(prev: MidiNoteEvent, currSimTimeSec: number): void {
+  const gapSec = Math.max(0.015, currSimTimeSec - prev.simTimeSec);
+  const gateFrac = prev.gatePct / 100;
+  const prevHold = prev.durationSec * gateFrac;
+  if (prevHold > gapSec) {
+    prev.durationSec = gapSec / Math.max(0.05, gateFrac);
+  }
+}
+
+interface PhysicsScalars {
+  gravity: number;
+  friction: number;
+  chaos: number;
+}
 
 export interface TrailPoint {
   x: number;
@@ -135,11 +155,15 @@ export class PhysicsSequencerEngine {
   private prevLogicState = false;
   private rngState = 0x5e01e45;
 
-  // Cached lookahead preview state
+  // Cached lookahead preview state & reusable scratch simulator
+  private lookaheadScratch: PhysicsSequencerEngine | null = null;
   private cachedUpcoming: MidiNoteEvent[] = [];
   private lastLookaheadSimTime = -10;
   private lastLookaheadParams: SeqLensParams | null = null;
   private lookaheadDirty = true;
+  private readonly physScalars: PhysicsScalars = { gravity: 0.58, friction: 0.2, chaos: 0.34 };
+  private readonly waveAcc = new Float64Array(16);
+  private readonly tickTriggersBuf: RawTrigger[] = [];
 
   // Loop capture state
   private recordedHistory: (CapturedLoopEvent & { absBeat: number })[] = [];
@@ -194,7 +218,7 @@ export class PhysicsSequencerEngine {
 
   private hapaxPhaseA = 0;
   private hapaxPhaseB = 1.25;
-  private hapaxNodes: { x: number; y: number }[] = [];
+  private hapaxNodes: { x: number; y: number }[] = Array.from({ length: 14 }, () => ({ x: 0.5, y: 0.5 }));
 
   private gearAngles = [0, 0.4, 0.9];
   private gearPulses = [5, 7, 11];
@@ -305,6 +329,13 @@ export class PhysicsSequencerEngine {
   public clearLoopBuffer(): void {
     this.recordedHistory = [];
     this.frozenLoop = [];
+    this.lookaheadDirty = true;
+  }
+
+  public setBeatPosition(beat: number): void {
+    this.beatPosition = Math.max(0, beat);
+    this.stepAccumBeats = 0;
+    this.cachedUpcoming = [];
     this.lookaheadDirty = true;
   }
 
@@ -576,18 +607,9 @@ export class PhysicsSequencerEngine {
 
     const activeBpm = params.paramRanges.bpm !== undefined ? this.stepBpmSample : params.bpm;
     const activeSpeed = params.paramRanges.speedMult !== undefined ? this.stepSpeedSample : params.speedMult;
-    const activeGravity = params.paramRanges.gravity !== undefined ? this.stepGravitySample : params.gravity;
-    const activeFriction = params.paramRanges.friction !== undefined ? this.stepFrictionSample : params.friction;
-    const activeChaos = params.paramRanges.chaos !== undefined ? this.stepChaosSample : params.chaos;
-
-    const effectivePhysicsParams: SeqLensParams = {
-      ...params,
-      bpm: activeBpm,
-      speedMult: activeSpeed,
-      gravity: activeGravity,
-      friction: activeFriction,
-      chaos: activeChaos,
-    };
+    this.physScalars.gravity = params.paramRanges.gravity !== undefined ? this.stepGravitySample : params.gravity;
+    this.physScalars.friction = params.paramRanges.friction !== undefined ? this.stepFrictionSample : params.friction;
+    this.physScalars.chaos = params.paramRanges.chaos !== undefined ? this.stepChaosSample : params.chaos;
 
     const effBpm = params.syncToDaw ? activeBpm : activeBpm * activeSpeed;
     const beatsPerSec = effBpm / 60;
@@ -596,10 +618,9 @@ export class PhysicsSequencerEngine {
     this.beatPosition += dtBeats;
 
     const physicsDt = dt * (params.syncToDaw ? activeSpeed : activeSpeed * 1.15);
-    this.stepActivePhysics(physicsDt, effectivePhysicsParams, isLive);
+    this.stepActivePhysics(physicsDt, params, this.physScalars, isLive);
 
-    const durObj = DURATION_OPTIONS.find((d) => d.key === params.duration) ?? DURATION_OPTIONS[2];
-    const durationBeats = durObj.beats;
+    const durationBeats = DURATION_BEATS_MAP[params.duration] ?? 0.25;
 
     if (this.isFrozen && this.frozenLoop.length > 0) {
       const len = this.frozenLengthBeats;
@@ -694,19 +715,20 @@ export class PhysicsSequencerEngine {
       }
     }
 
-    const triggersToProcess: RawTrigger[] = [];
+    this.tickTriggersBuf.length = 0;
     if (params.engine === 'ricochet-chamber') {
-      while (this.pendingRicochetHits.length > 0) {
-        const hit = this.pendingRicochetHits.shift()!;
-        triggersToProcess.push(hit);
+      for (let i = 0; i < this.pendingRicochetHits.length; i++) {
+        this.tickTriggersBuf.push(this.pendingRicochetHits[i]);
       }
+      this.pendingRicochetHits.length = 0;
       this.pendingCollision = null;
     } else {
-      const raw = this.evaluateEngineTrigger(effectivePhysicsParams, clockTick, isLive);
-      if (raw) triggersToProcess.push(raw);
+      const raw = this.evaluateEngineTrigger(params, this.physScalars, clockTick, isLive);
+      if (raw) this.tickTriggersBuf.push(raw);
     }
 
-    for (const raw of triggersToProcess) {
+    for (let tIdx = 0; tIdx < this.tickTriggersBuf.length; tIdx++) {
+      const raw = this.tickTriggersBuf[tIdx];
       const logic = this.applyBooleanLogic(raw.bitA, raw.bitB, params.logicMode, params.gateType);
       if (logic.fire) {
         // Sample random values inside any active Pitch & Articulation ranges for this note
@@ -816,8 +838,7 @@ export class PhysicsSequencerEngine {
     }
   }
 
-  private cloneForLookahead(): PhysicsSequencerEngine {
-    const c = new PhysicsSequencerEngine();
+  private copySimStateTo(c: PhysicsSequencerEngine): void {
     c.beatPosition = this.beatPosition;
     c.simTimeSec = this.simTimeSec;
     c.simAccum = this.simAccum;
@@ -827,7 +848,24 @@ export class PhysicsSequencerEngine {
     c.rngState = this.rngState;
     c.isFrozen = this.isFrozen;
     c.frozenLengthBeats = this.frozenLengthBeats;
-    c.frozenLoop = this.frozenLoop.map((e) => ({ ...e }));
+
+    c.frozenLoop.length = this.frozenLoop.length;
+    for (let i = 0; i < this.frozenLoop.length; i++) {
+      const src = this.frozenLoop[i];
+      const dst = c.frozenLoop[i];
+      if (dst) {
+        dst.beatOffset = src.beatOffset;
+        dst.midiNote = src.midiNote;
+        dst.velocity = src.velocity;
+        dst.durationBeats = src.durationBeats;
+        dst.gatePct = src.gatePct;
+        dst.ratchets = src.ratchets;
+        dst.glide = src.glide;
+        dst.accent = src.accent;
+      } else {
+        c.frozenLoop[i] = { ...src };
+      }
+    }
 
     c.reneX = this.reneX;
     c.reneY = this.reneY;
@@ -835,9 +873,33 @@ export class PhysicsSequencerEngine {
     c.reneVy = this.reneVy;
     c.reneLastCell = this.reneLastCell;
 
-    c.gridPitch = [...this.gridPitch];
-    c.marbles = this.marbles.map((m) => ({ ...m, trail: [] }));
-    c.marblesMemory = [...this.marblesMemory];
+    for (let i = 0; i < 16; i++) {
+      c.gridPitch[i] = this.gridPitch[i];
+      c.marblesMemory[i] = this.marblesMemory[i];
+      c.waveHeight[i] = this.waveHeight[i];
+      c.waveVel[i] = this.waveVel[i];
+    }
+
+    const copyBodies = (srcList: MarbleBody[], dstList: MarbleBody[]) => {
+      dstList.length = srcList.length;
+      for (let i = 0; i < srcList.length; i++) {
+        const s = srcList[i];
+        const d = dstList[i];
+        if (d) {
+          d.x = s.x;
+          d.y = s.y;
+          d.vx = s.vx;
+          d.vy = s.vy;
+          d.energy = s.energy;
+          d.radius = s.radius;
+          d.trail.length = 0;
+        } else {
+          dstList[i] = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, energy: s.energy, radius: s.radius, trail: [] };
+        }
+      }
+    };
+
+    copyBodies(this.marbles, c.marbles);
     c.marblesMemIdx = this.marblesMemIdx;
 
     c.turingReg = this.turingReg;
@@ -850,29 +912,43 @@ export class PhysicsSequencerEngine {
     c.omega2 = this.omega2;
     c.lastCrossSign = this.lastCrossSign;
 
-    c.attractors = this.attractors.map((a) => ({ ...a }));
-    c.boids = this.boids.map((b) => ({ ...b, trail: [] }));
+    for (let i = 0; i < this.attractors.length; i++) {
+      c.attractors[i].x = this.attractors[i].x;
+      c.attractors[i].y = this.attractors[i].y;
+      c.attractors[i].flash = this.attractors[i].flash;
+    }
+    copyBodies(this.boids, c.boids);
 
-    c.sqPos = [...this.sqPos];
-    c.sqVel = [...this.sqVel];
-    c.waveHeight = [...this.waveHeight];
-    c.waveVel = [...this.waveVel];
+    for (let i = 0; i < 4; i++) {
+      c.sqPos[i] = this.sqPos[i];
+      c.sqVel[i] = this.sqVel[i];
+    }
 
     c.hapaxPhaseA = this.hapaxPhaseA;
     c.hapaxPhaseB = this.hapaxPhaseB;
-    c.hapaxNodes = this.hapaxNodes.map((n) => ({ ...n }));
+    for (let i = 0; i < this.hapaxNodes.length; i++) {
+      c.hapaxNodes[i].x = this.hapaxNodes[i].x;
+      c.hapaxNodes[i].y = this.hapaxNodes[i].y;
+    }
 
-    c.gearAngles = [...this.gearAngles];
-    c.gearPulses = [...this.gearPulses];
+    for (let i = 0; i < 3; i++) {
+      c.gearAngles[i] = this.gearAngles[i];
+      c.gearPulses[i] = this.gearPulses[i];
+    }
     c.t1Step = this.t1Step;
 
     c.markovNode = this.markovNode;
     c.markovTarget = this.markovTarget;
     c.markovLerp = this.markovLerp;
-    c.markovWeights = [...this.markovWeights];
+    for (let i = 0; i < this.markovWeights.length; i++) {
+      c.markovWeights[i] = this.markovWeights[i];
+    }
 
-    c.ricochetBalls = this.ricochetBalls.map((b) => ({ ...b, trail: [] }));
-    c.pendingRicochetHits = this.pendingRicochetHits.map((h) => ({ ...h }));
+    copyBodies(this.ricochetBalls, c.ricochetBalls);
+    c.pendingRicochetHits.length = this.pendingRicochetHits.length;
+    for (let i = 0; i < this.pendingRicochetHits.length; i++) {
+      c.pendingRicochetHits[i] = { ...this.pendingRicochetHits[i] };
+    }
 
     c.pendingCollision = this.pendingCollision ? { ...this.pendingCollision } : null;
     c.stepBpmSample = this.stepBpmSample;
@@ -881,8 +957,7 @@ export class PhysicsSequencerEngine {
     c.stepFrictionSample = this.stepFrictionSample;
     c.stepChaosSample = this.stepChaosSample;
     c.sampleCycleTimer = this.sampleCycleTimer;
-    c.lastSampled = { ...this.lastSampled };
-    return c;
+    c.lastSampled = this.lastSampled;
   }
 
   public getUpcomingEvents(horizonSec: number, params: SeqLensParams): MidiNoteEvent[] {
@@ -895,7 +970,11 @@ export class PhysicsSequencerEngine {
       return this.cachedUpcoming;
     }
 
-    const clone = this.cloneForLookahead();
+    if (!this.lookaheadScratch) {
+      this.lookaheadScratch = new PhysicsSequencerEngine();
+    }
+    const clone = this.lookaheadScratch;
+    this.copySimStateTo(clone);
     clone.syncFreezeState(params.loopFrozen, params.loopBars);
 
     const predicted: MidiNoteEvent[] = [];
@@ -917,13 +996,7 @@ export class PhysicsSequencerEngine {
     // Apply Monophonic visual choking across consecutive upcoming events
     if (params.voicingMode === 'monophonic' && predicted.length > 1) {
       for (let i = 1; i < predicted.length; i++) {
-        const prev = predicted[i - 1];
-        const curr = predicted[i];
-        const gapSec = Math.max(0.015, curr.simTimeSec - prev.simTimeSec);
-        const prevHold = prev.durationSec * (prev.gatePct / 100);
-        if (prevHold > gapSec) {
-          prev.durationSec = gapSec / Math.max(0.05, prev.gatePct / 100);
-        }
+        applyMonophonicChoke(predicted[i - 1], predicted[i].simTimeSec);
       }
     }
 
@@ -934,20 +1007,20 @@ export class PhysicsSequencerEngine {
     return this.cachedUpcoming;
   }
 
-  private stepActivePhysics(dt: number, p: SeqLensParams, isLive: boolean): void {
+  private stepActivePhysics(dt: number, p: SeqLensParams, phys: PhysicsScalars, isLive: boolean): void {
     switch (p.engine) {
       case 'rene-cartesian': {
-        const kSpring = 1.6 + p.gravity * 4.2;
-        const damp = 0.14 + p.friction * 1.8;
+        const kSpring = 1.6 + phys.gravity * 4.2;
+        const damp = 0.14 + phys.friction * 1.8;
         const dx = 0.5 - this.reneX;
         const dy = 0.5 - this.reneY;
-        const ax = dx * kSpring - dy * (1.2 + p.chaos * 2.8) - this.reneVx * damp;
-        const ay = dy * kSpring + dx * (1.2 + p.chaos * 2.8) - this.reneVy * damp;
+        const ax = dx * kSpring - dy * (1.2 + phys.chaos * 2.8) - this.reneVx * damp;
+        const ay = dy * kSpring + dx * (1.2 + phys.chaos * 2.8) - this.reneVy * damp;
         this.reneVx += ax * dt;
         this.reneVy += ay * dt;
 
         const speed = Math.hypot(this.reneVx, this.reneVy);
-        const minSpd = 0.38 + p.gravity * 0.72;
+        const minSpd = 0.38 + phys.gravity * 0.72;
         if (speed < minSpd && speed > 0.0001) {
           this.reneVx = (this.reneVx / speed) * minSpd;
           this.reneVy = (this.reneVy / speed) * minSpd;
@@ -993,11 +1066,11 @@ export class PhysicsSequencerEngine {
       }
 
       case 'marbles-gravity': {
-        const grav = 0.85 + p.gravity * 2.8;
-        const bounce = Math.max(0.35, Math.min(0.92, 0.88 - p.friction * 0.45));
+        const grav = 0.85 + phys.gravity * 2.8;
+        const bounce = Math.max(0.35, Math.min(0.92, 0.88 - phys.friction * 0.45));
         for (const m of this.marbles) {
           m.vy += grav * dt;
-          m.vx += (p.chaos - 0.5) * 0.45 * dt;
+          m.vx += (phys.chaos - 0.5) * 0.45 * dt;
           m.x += m.vx * dt;
           m.y += m.vy * dt;
           m.energy = Math.max(0.2, m.energy - dt * 1.4);
@@ -1021,7 +1094,7 @@ export class PhysicsSequencerEngine {
                 const nx = dx / dist;
                 const ny = dy / dist;
                 const dot = m.vx * nx + m.vy * ny;
-                m.vx = (m.vx - 2 * dot * nx) * bounce + (this.nextRandom() - 0.5) * p.chaos * 0.5;
+                m.vx = (m.vx - 2 * dot * nx) * bounce + (this.nextRandom() - 0.5) * phys.chaos * 0.5;
                 m.vy = (m.vy - 2 * dot * ny) * bounce;
                 m.x = px + nx * 0.052;
                 m.y = py + ny * 0.052;
@@ -1043,7 +1116,7 @@ export class PhysicsSequencerEngine {
               pitchNorm: this.marblesMemory[bin],
               velMod: Math.max(-0.25, Math.min(0.45, Math.abs(m.vy) * 0.32 - 0.1)),
               accentHint: Math.abs(m.vy) > 1.05,
-              glideHint: p.chaos > 0.6 && bin % 3 === 0,
+              glideHint: phys.chaos > 0.6 && bin % 3 === 0,
               ratchetHint: 1,
               bitA: true,
               bitB: bin % 2 === 0,
@@ -1051,10 +1124,10 @@ export class PhysicsSequencerEngine {
               sparkY: 0.92,
             };
             m.y = 0.06;
-            m.x = Math.max(0.14, Math.min(0.86, 0.5 + (this.nextRandom() - 0.5) * (0.25 + p.chaos * 0.55)));
+            m.x = Math.max(0.14, Math.min(0.86, 0.5 + (this.nextRandom() - 0.5) * (0.25 + phys.chaos * 0.55)));
             m.vx = (this.nextRandom() - 0.5) * 0.4;
             m.vy = 0.14;
-            m.trail = [];
+            m.trail.length = 0;
           }
         }
         break;
@@ -1062,18 +1135,18 @@ export class PhysicsSequencerEngine {
 
       case 'turing-orbit': {
         const target = 2.6;
-        this.turingOmega += (target - this.turingOmega) * dt * (1.4 + p.friction * 3.2);
+        this.turingOmega += (target - this.turingOmega) * dt * (1.4 + phys.friction * 3.2);
         this.turingAngle = (this.turingAngle + this.turingOmega * dt) % TWO_PI;
         break;
       }
 
       case 'rozeta-pendulum': {
-        const g = 4.6 + p.gravity * 10.0;
+        const g = 4.6 + phys.gravity * 10.0;
         const l1 = 1.0;
         const l2 = 0.92;
         const m1 = 1.4;
         const m2 = 1.0;
-        const damp = 0.9993 - p.friction * 0.007;
+        const damp = 0.9993 - phys.friction * 0.007;
 
         const delta = this.theta1 - this.theta2;
         const denom = 2 * m1 + m2 - m2 * Math.cos(2 * delta);
@@ -1129,15 +1202,15 @@ export class PhysicsSequencerEngine {
       }
 
       case 'wotja-drift': {
-        const pull = 0.85 + p.gravity * 2.4;
-        const drag = 0.35 + p.friction * 1.4;
+        const pull = 0.85 + phys.gravity * 2.4;
+        const drag = 0.35 + phys.friction * 1.4;
         this.boids.forEach((b, i) => {
           const att = this.attractors[i % this.attractors.length];
           const dx = att.x - b.x;
           const dy = att.y - b.y;
           const dist = Math.max(0.05, Math.hypot(dx, dy));
-          b.vx += ((dx / dist) * pull - (dy / dist) * (0.68 + p.chaos) - b.vx * drag) * dt;
-          b.vy += ((dy / dist) * pull + (dx / dist) * (0.68 + p.chaos) - b.vy * drag) * dt;
+          b.vx += ((dx / dist) * pull - (dy / dist) * (0.68 + phys.chaos) - b.vx * drag) * dt;
+          b.vy += ((dy / dist) * pull + (dx / dist) * (0.68 + phys.chaos) - b.vy * drag) * dt;
           b.x = Math.max(0.06, Math.min(0.94, b.x + b.vx * dt));
           b.y = Math.max(0.06, Math.min(0.94, b.y + b.vy * dt));
           b.energy = Math.max(0.2, Math.min(1, 1 - dist * 1.6));
@@ -1151,7 +1224,7 @@ export class PhysicsSequencerEngine {
       }
 
       case 'sq64-kinetic': {
-        const mul = 0.55 + p.gravity * 1.5;
+        const mul = 0.55 + phys.gravity * 1.5;
         for (let i = 0; i < 4; i++) {
           this.sqPos[i] += this.sqVel[i] * mul * dt;
           if (this.sqPos[i] <= 0.07 || this.sqPos[i] >= 0.93) {
@@ -1175,9 +1248,9 @@ export class PhysicsSequencerEngine {
       }
 
       case 'play-chance-grid': {
-        const tension = 12 + p.gravity * 26;
-        const damp = 0.986 - p.friction * 0.04;
-        const acc = new Array(16).fill(0);
+        const tension = 12 + phys.gravity * 26;
+        const damp = 0.986 - phys.friction * 0.04;
+        const acc = this.waveAcc;
         for (let r = 0; r < 4; r++) {
           for (let c = 0; c < 4; c++) {
             const idx = r * 4 + c;
@@ -1198,15 +1271,14 @@ export class PhysicsSequencerEngine {
       }
 
       case 'hapax-vector': {
-        this.hapaxPhaseA = (this.hapaxPhaseA + dt * (1.35 + p.gravity * 2.6)) % TWO_PI;
-        this.hapaxPhaseB = (this.hapaxPhaseB + dt * (2.05 + p.chaos * 3.1)) % TWO_PI;
-        this.hapaxNodes = Array.from({ length: 14 }, (_, i) => {
+        this.hapaxPhaseA = (this.hapaxPhaseA + dt * (1.35 + phys.gravity * 2.6)) % TWO_PI;
+        this.hapaxPhaseB = (this.hapaxPhaseB + dt * (2.05 + phys.chaos * 3.1)) % TWO_PI;
+        for (let i = 0; i < 14; i++) {
           const t = i / 13;
-          return {
-            x: 0.5 + 0.38 * Math.sin(this.hapaxPhaseA + t * 2.5),
-            y: 0.5 + 0.36 * Math.cos(this.hapaxPhaseB * 1.5 + t * 3.1),
-          };
-        });
+          const node = this.hapaxNodes[i];
+          node.x = 0.5 + 0.38 * Math.sin(this.hapaxPhaseA + t * 2.5);
+          node.y = 0.5 + 0.36 * Math.cos(this.hapaxPhaseB * 1.5 + t * 3.1);
+        }
         break;
       }
 
@@ -1229,9 +1301,9 @@ export class PhysicsSequencerEngine {
         const minY = 0.145;
         const maxY = 0.855;
         const keyCount = Math.max(1, Math.min(16, Math.round(p.noteCount)));
-        const gravityPull = p.gravity * 1.45;
-        const bounce = Math.max(0.72, Math.min(0.99, 0.99 - p.friction * 0.24));
-        const drag = 1 - p.friction * 0.22 * dt;
+        const gravityPull = phys.gravity * 1.45;
+        const bounce = Math.max(0.72, Math.min(0.99, 0.99 - phys.friction * 0.24));
+        const drag = 1 - phys.friction * 0.22 * dt;
 
         const handleWallHit = (wall: WallId, pos01: number, impactSpd: number, sx: number, sy: number) => {
           const clampedPos = Math.max(0, Math.min(0.9999, pos01));
@@ -1272,7 +1344,7 @@ export class PhysicsSequencerEngine {
 
           // Keep balls energetically moving so high damping never stalls them dead on the floor
           const spd = Math.hypot(b.vx, b.vy);
-          const minSpd = 0.34 + (1 - p.friction) * 0.22;
+          const minSpd = 0.34 + (1 - phys.friction) * 0.22;
           const maxSpd = 1.45;
           if (spd < minSpd && spd > 0.0001) {
             b.vx = (b.vx / spd) * minSpd;
@@ -1292,7 +1364,7 @@ export class PhysicsSequencerEngine {
             b.trail.forEach((t) => (t.alpha *= 0.89));
           }
 
-          const jitter = () => (this.nextRandom() - 0.5) * p.chaos * 0.44;
+          const jitter = () => (this.nextRandom() - 0.5) * phys.chaos * 0.44;
 
           if (b.y <= minY) {
             const impact = Math.abs(b.vy);
@@ -1305,7 +1377,7 @@ export class PhysicsSequencerEngine {
             const impact = Math.abs(b.vy);
             b.y = maxY;
             // Ensure bottom bounce overcomes gravity enough to stay lively across walls
-            b.vy = -Math.max(0.32 + p.gravity * 0.36, impact * bounce);
+            b.vy = -Math.max(0.32 + phys.gravity * 0.36, impact * bounce);
             b.vx += jitter();
             b.energy = 1;
             handleWallHit('bottom', (b.x - minX) / (maxX - minX), impact, b.x, maxY);
@@ -1362,7 +1434,7 @@ export class PhysicsSequencerEngine {
     }
   }
 
-  private evaluateEngineTrigger(p: SeqLensParams, clockTick: boolean, isLive: boolean): RawTrigger | null {
+  private evaluateEngineTrigger(p: SeqLensParams, phys: PhysicsScalars, clockTick: boolean, isLive: boolean): RawTrigger | null {
     if (!clockTick && !this.pendingCollision) return null;
 
     this.stepCounter++;
@@ -1405,7 +1477,7 @@ export class PhysicsSequencerEngine {
 
       case 'marbles-gravity': {
         this.marblesMemIdx = (this.marblesMemIdx + 1) % Math.max(1, p.noteCount);
-        if (this.nextRandom() < p.chaos * 0.62) {
+        if (this.nextRandom() < phys.chaos * 0.62) {
           this.marblesMemory[this.marblesMemIdx] = this.nextRandom();
         }
         const pitchNorm = this.marblesMemory[this.marblesMemIdx];
@@ -1416,7 +1488,7 @@ export class PhysicsSequencerEngine {
           accentHint: pitchNorm > 0.78,
           glideHint: false,
           ratchetHint: 1,
-          bitA: this.nextRandom() > p.chaos * 0.15,
+          bitA: this.nextRandom() > phys.chaos * 0.15,
           bitB: pitchNorm > 0.45,
           sparkX: (this.marblesMemIdx + 0.5) / 16,
           sparkY: 0.9,
@@ -1426,7 +1498,7 @@ export class PhysicsSequencerEngine {
       case 'turing-orbit': {
         const lsb = this.turingReg & 1;
         let nextBit = lsb;
-        if (this.nextRandom() < p.chaos * 0.48 + p.mutationRate * 0.35) {
+        if (this.nextRandom() < phys.chaos * 0.48 + p.mutationRate * 0.35) {
           nextBit ^= 1;
           if (isLive) this.turingFlipFlash = 1;
         }
@@ -1506,7 +1578,7 @@ export class PhysicsSequencerEngine {
           accentHint: Math.abs(this.waveHeight[cell]) > 0.55,
           glideHint: false,
           ratchetHint: 1,
-          bitA: Math.abs(this.waveHeight[cell]) > 0.06 || this.nextRandom() > p.chaos * 0.4,
+          bitA: Math.abs(this.waveHeight[cell]) > 0.06 || this.nextRandom() > phys.chaos * 0.4,
           bitB: this.waveHeight[cell] >= 0,
           sparkX: 0.16 + c * 0.225,
           sparkY: 0.16 + r * 0.225,
@@ -1554,7 +1626,7 @@ export class PhysicsSequencerEngine {
       case 'stochas-markov': {
         this.markovNode = this.markovTarget;
         const next =
-          this.nextRandom() < p.chaos
+          this.nextRandom() < phys.chaos
             ? Math.floor(this.nextRandom() * 8)
             : (this.markovNode + (this.nextRandom() < 0.7 ? 1 : 2)) % 8;
         this.markovTarget = next;

@@ -297,10 +297,11 @@ export function getChordToneNames(parsed: ParsedChord): string[] {
 }
 
 export function getBarIndexForBeat(beatPosition: number, totalBars: number): number {
+  const safeBeat = beatPosition > -1e-4 && beatPosition < 0 ? 0 : beatPosition;
   const safeBars = Math.max(1, totalBars);
   const totalBeats = safeBars * 4;
-  const wrappedBeat = ((beatPosition % totalBeats) + totalBeats) % totalBeats;
-  return Math.floor(wrappedBeat / 4);
+  const wrappedBeat = (((safeBeat + 1e-6) % totalBeats) + totalBeats) % totalBeats;
+  return Math.max(0, Math.min(safeBars - 1, Math.floor(wrappedBeat / 4)));
 }
 
 export function getActiveChordAtBeat(
@@ -378,3 +379,326 @@ export const DEFAULT_CHORD_PROGRESSION: ChordBlock[] = [
   { id: 'ch-3', name: 'F', startBar: 4, lengthBars: 2 },
   { id: 'ch-4', name: 'C', startBar: 6, lengthBars: 2 },
 ];
+
+export type ChordProgressionCategory =
+  | 'Pop & Anthem'
+  | 'Minor, Dark & Electronic'
+  | 'Modal, Rock & Indie'
+  | 'Jazz, Lo-Fi & Neo-Soul'
+  | 'Andalusian Cadence';
+
+export interface ChordProgressionStep {
+  semitoneOffset: number; // semitones above the selected Root key (0..11)
+  suffix: string; // '', 'm', '7', 'maj7', 'm7', etc.
+  bars: number; // base bar duration (repeats cleanly to fill 8, 16, or 32 bars)
+  preferFlat?: boolean;
+}
+
+export interface ChordProgressionPreset {
+  id: string;
+  category: ChordProgressionCategory;
+  roman: string;
+  name: string;
+  description: string;
+  isMinorTonic?: boolean;
+  steps: ChordProgressionStep[];
+}
+
+export const CHORD_PROGRESSION_CATEGORIES: ChordProgressionCategory[] = [
+  'Pop & Anthem',
+  'Minor, Dark & Electronic',
+  'Modal, Rock & Indie',
+  'Jazz, Lo-Fi & Neo-Soul',
+  'Andalusian Cadence',
+];
+
+export const CHORD_PROGRESSION_PRESETS: ChordProgressionPreset[] = [
+  // 1. Pop & Anthem Progressions
+  {
+    id: 'pop-axis',
+    category: 'Pop & Anthem',
+    roman: 'I – V – vi – IV',
+    name: 'Pop Anthem (Axis)',
+    description: 'Uplifting modern pop, rock, and electronic anthem loop.',
+    steps: [
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+      { semitoneOffset: 9, suffix: 'm', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+    ],
+  },
+  {
+    id: 'pop-vi-iv-i-v',
+    category: 'Pop & Anthem',
+    roman: 'vi – IV – I – V',
+    name: 'Melancholic Anthem',
+    description: 'Minor-start rotation resolving bright and expansive.',
+    steps: [
+      { semitoneOffset: 9, suffix: 'm', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+  {
+    id: 'pop-doowop',
+    category: 'Pop & Anthem',
+    roman: 'I – vi – IV – V',
+    name: '1950s Doo-Wop',
+    description: 'Classic nostalgic, cyclical pop turnaround.',
+    steps: [
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 9, suffix: 'm', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+  {
+    id: 'pop-upbeat',
+    category: 'Pop & Anthem',
+    roman: 'I – IV – vi – V',
+    name: 'Upbeat Momentum',
+    description: 'Delays the minor chord until beat three to keep drive high.',
+    steps: [
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+      { semitoneOffset: 9, suffix: 'm', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+
+  // 2. Minor, Dark & Electronic Progressions
+  {
+    id: 'minor-epic',
+    category: 'Minor, Dark & Electronic',
+    roman: 'i – VI – III – VII',
+    name: 'Synthwave / Epic Minor',
+    description: 'Natural minor anthem loop huge in synthwave, trance, and DnB.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 2 },
+      { semitoneOffset: 8, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 3, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 10, suffix: '', bars: 2, preferFlat: true },
+    ],
+  },
+  {
+    id: 'minor-watchtower',
+    category: 'Minor, Dark & Electronic',
+    roman: 'i – VII – VI – VII',
+    name: 'Driving Minor Loop',
+    description: 'Anthemic, endlessly loopable build-up and chorus progression.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 2 },
+      { semitoneOffset: 10, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 8, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 10, suffix: '', bars: 2, preferFlat: true },
+    ],
+  },
+  {
+    id: 'minor-blues-natural',
+    category: 'Minor, Dark & Electronic',
+    roman: 'i – iv – v',
+    name: 'Minor Blues (Natural)',
+    description: 'Moody natural minor three-chord blues progression.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 4 },
+      { semitoneOffset: 5, suffix: 'm', bars: 2 },
+      { semitoneOffset: 7, suffix: 'm', bars: 2 },
+    ],
+  },
+  {
+    id: 'minor-blues-harmonic',
+    category: 'Minor, Dark & Electronic',
+    roman: 'i – iv – V',
+    name: 'Minor Blues (Harmonic V)',
+    description: 'Major V creates strong harmonic-minor pull back to tonic.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 4 },
+      { semitoneOffset: 5, suffix: 'm', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+  {
+    id: 'minor-cinematic',
+    category: 'Minor, Dark & Electronic',
+    roman: 'i – VI – iv – V',
+    name: 'Dramatic Cinematic Minor',
+    description: 'Dark, classical minor gravity with strong dominant resolution.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 2 },
+      { semitoneOffset: 8, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 5, suffix: 'm', bars: 2 },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+
+  // 3. Modal, Rock & Indie Progressions
+  {
+    id: 'modal-mixolydian',
+    category: 'Modal, Rock & Indie',
+    roman: 'I – bVII – IV – I',
+    name: 'Mixolydian Rock',
+    description: 'Borrowed flat-seventh adds gritty, blues-inflected swagger.',
+    steps: [
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 10, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+    ],
+  },
+  {
+    id: 'modal-creep',
+    category: 'Modal, Rock & Indie',
+    roman: 'I – III – IV – iv',
+    name: 'Bittersweet Borrowed iv',
+    description: 'Major IV shifting to minor iv creates nostalgic emotional tug.',
+    steps: [
+      { semitoneOffset: 0, suffix: '', bars: 2 },
+      { semitoneOffset: 4, suffix: '', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+      { semitoneOffset: 5, suffix: 'm', bars: 2 },
+    ],
+  },
+  {
+    id: 'modal-dorian-vamp',
+    category: 'Modal, Rock & Indie',
+    roman: 'i – IV',
+    name: 'Dorian Two-Chord Vamp',
+    description: 'Hypnotic, funky minor groove brightened by major IV.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 2 },
+      { semitoneOffset: 5, suffix: '', bars: 2 },
+    ],
+  },
+
+  // 4. Jazz, Lo-Fi & Neo-Soul Progressions
+  {
+    id: 'jazz-251',
+    category: 'Jazz, Lo-Fi & Neo-Soul',
+    roman: 'ii7 – V7 – Imaj7',
+    name: 'Classic Jazz ii–V–I',
+    description: 'Foundational jazz cadence with smooth descending-fifth resolution.',
+    steps: [
+      { semitoneOffset: 2, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 7, suffix: '7', bars: 2 },
+      { semitoneOffset: 0, suffix: 'maj7', bars: 4 },
+    ],
+  },
+  {
+    id: 'jazz-rhythm-changes',
+    category: 'Jazz, Lo-Fi & Neo-Soul',
+    roman: 'Imaj7 – vi7 – ii7 – V7',
+    name: 'Rhythm Changes / Lo-Fi',
+    description: 'Smooth jazz turnaround ideal for looping in lo-fi and R&B.',
+    steps: [
+      { semitoneOffset: 0, suffix: 'maj7', bars: 2 },
+      { semitoneOffset: 9, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 2, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 7, suffix: '7', bars: 2 },
+    ],
+  },
+  {
+    id: 'jazz-backdoor',
+    category: 'Jazz, Lo-Fi & Neo-Soul',
+    roman: 'iv7 – bVII7 – Imaj7',
+    name: 'Neo-Soul Backdoor',
+    description: 'Resolves into major tonic from below with lush borrowed chords.',
+    steps: [
+      { semitoneOffset: 5, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 10, suffix: '7', bars: 2, preferFlat: true },
+      { semitoneOffset: 0, suffix: 'maj7', bars: 4 },
+    ],
+  },
+  {
+    id: 'jazz-circular',
+    category: 'Jazz, Lo-Fi & Neo-Soul',
+    roman: 'ii7 – V7 – iii7 – VI7',
+    name: 'Circular Soul Turnaround',
+    description: 'Hypnotic lo-fi and neo-soul loop avoiding full tonic landing.',
+    steps: [
+      { semitoneOffset: 2, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 7, suffix: '7', bars: 2 },
+      { semitoneOffset: 4, suffix: 'm7', bars: 2 },
+      { semitoneOffset: 9, suffix: '7', bars: 2 },
+    ],
+  },
+
+  // 5. Andalusian Cadence (Descending Bassline)
+  {
+    id: 'andalusian-cadence',
+    category: 'Andalusian Cadence',
+    roman: 'i – bVII – bVI – V',
+    name: 'Andalusian Cadence',
+    description: 'Stepwise minor bass descent ending on dramatic major V.',
+    isMinorTonic: true,
+    steps: [
+      { semitoneOffset: 0, suffix: 'm', bars: 2 },
+      { semitoneOffset: 10, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 8, suffix: '', bars: 2, preferFlat: true },
+      { semitoneOffset: 7, suffix: '', bars: 2 },
+    ],
+  },
+];
+
+const SHARP_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT_NOTES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+const MAJOR_SHARP_KEYS = new Set([2, 4, 6, 7, 9, 11]); // D, E, F#, G, A, B
+const MINOR_SHARP_KEYS = new Set([1, 4, 6, 8, 11]); // C#, E, F#, G#, B
+
+export function formatChordNoteForKey(
+  tonicSemitone: number,
+  semitoneOffset: number,
+  isMinorTonic: boolean,
+  preferFlat = false
+): string {
+  const tonic = ((tonicSemitone % 12) + 12) % 12;
+  const pitch = (tonic + semitoneOffset) % 12;
+  const sharpKey = isMinorTonic ? MINOR_SHARP_KEYS.has(tonic) : MAJOR_SHARP_KEYS.has(tonic);
+  const useFlats = preferFlat ? !sharpKey || tonic === 0 || tonic === 5 : !sharpKey;
+  return useFlats ? FLAT_NOTES[pitch] : SHARP_NOTES[pitch];
+}
+
+export function getProgressionChordNames(
+  preset: ChordProgressionPreset,
+  rootSemitone: number
+): string[] {
+  const isMinor = Boolean(preset.isMinorTonic);
+  return preset.steps.map(
+    (step) =>
+      `${formatChordNoteForKey(rootSemitone, step.semitoneOffset, isMinor, step.preferFlat)}${step.suffix}`
+  );
+}
+
+export function buildChordBlocksFromPreset(
+  preset: ChordProgressionPreset,
+  rootSemitone: number,
+  totalBars: number
+): ChordBlock[] {
+  const names = getProgressionChordNames(preset, rootSemitone);
+  const blocks: ChordBlock[] = [];
+  let cursor = 0;
+  let cycle = 0;
+
+  while (cursor < totalBars && blocks.length < 32) {
+    for (let i = 0; i < preset.steps.length && cursor < totalBars && blocks.length < 32; i++) {
+      const len = Math.min(preset.steps[i].bars, totalBars - cursor);
+      if (len <= 0) break;
+      blocks.push({
+        id: `preset-${preset.id}-${cycle}-${i}-${cursor}`,
+        name: names[i],
+        startBar: cursor,
+        lengthBars: len,
+      });
+      cursor += len;
+    }
+    cycle++;
+  }
+
+  return blocks;
+}

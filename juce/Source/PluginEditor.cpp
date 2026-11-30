@@ -9,11 +9,13 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
       lensComponent(p.getEngineBank(),
                     p.getMidiVisualFifo(),
                     p.getLookaheadStateBuffer(),
+                    p.getChordTrackBuffer(),
                     p.getVuLevelAtomic(),
                     p.getLoopFrozenAtomic(),
-                    [&p](float nx, float ny) { p.getEngineBank().injectImpulse(nx, ny); }),
+                    [&p](float nx, float ny) { p.getEngineBank().queueImpulse(nx, ny); }),
       chordTrackComponent(p.getChordTrackBuffer(), p.apvts, p.getBeatPositionAtomic())
 {
+    processorRef.setEditorOpen(true);
     setLookAndFeel(&analogLnf);
     tooltipWindow.setLookAndFeel(&analogLnf);
     addAndMakeVisible(lensComponent);
@@ -27,7 +29,7 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
     addChildComponent(clearRangesButton);
 
     // Inline Scale, Root, Duration & Chord Follow controls (placed inside Section 1 header bar)
-    setupCombo(durationCombo, "durationDiv", "Duration", { "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars" });
+    setupCombo(durationCombo, "durationDiv", "Duration", ScaleQuantizer::getDurationLabels());
     setupCombo(rootCombo,     "rootNote",    "Root",     ScaleQuantizer::getRootNames());
     setupCombo(scaleCombo,    "scaleType",   "Scale",    ScaleQuantizer::getScaleNames());
     durationCombo.label.setJustificationType(juce::Justification::centredRight);
@@ -131,6 +133,7 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
 
 SEQLensAudioProcessorEditor::~SEQLensAudioProcessorEditor()
 {
+    processorRef.setEditorOpen(false);
     tooltipWindow.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 }
@@ -160,7 +163,7 @@ void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
 
     target.label.setText(title, juce::dontSendNotification);
     target.label.setJustificationType(juce::Justification::centred);
-    target.label.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold)));
+    target.label.setFont(AnalogLookAndFeel::makeSansFont(10.0f, juce::Font::bold));
     target.label.setColour(juce::Label::textColourId, juce::Colour(0xff282b30));
     addAndMakeVisible(target.label);
 
@@ -178,7 +181,7 @@ void SEQLensAudioProcessorEditor::setupCombo(LabeledCombo& target,
 
     target.label.setText(title, juce::dontSendNotification);
     target.label.setJustificationType(juce::Justification::centredLeft);
-    target.label.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 10.0f, juce::Font::bold)));
+    target.label.setFont(AnalogLookAndFeel::makeSansFont(10.0f, juce::Font::bold));
     target.label.setColour(juce::Label::textColourId, juce::Colour(0xff2c3035));
     addAndMakeVisible(target.label);
 
@@ -545,11 +548,16 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
     }
 }
 
-void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
+void SEQLensAudioProcessorEditor::rebuildChassisBackground()
 {
     const auto full = getLocalBounds();
-    const int cheekW = 24;
+    if (full.getWidth() <= 0 || full.getHeight() <= 0)
+        return;
 
+    chassisBgCache = juce::Image(juce::Image::RGB, full.getWidth(), full.getHeight(), false);
+    juce::Graphics g(chassisBgCache);
+
+    const int cheekW = 24;
     AnalogLookAndFeel::drawWalnutSideCheek(g, full.withWidth(cheekW), true);
     AnalogLookAndFeel::drawWalnutSideCheek(g, full.withLeft(full.getRight() - cheekW), false);
 
@@ -564,11 +572,11 @@ void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
 
     // Top engraved SEQ LENS / DAZ CORP nameplate
     g.setColour(juce::Colour(0xff1b1d20));
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), 24.0f, juce::Font::bold)));
+    g.setFont(AnalogLookAndFeel::makeSansFont(24.0f, juce::Font::bold));
     g.drawText("SEQ LENS", plate.getX() + 28, 12, 150, 28, juce::Justification::centredLeft);
 
     g.setColour(juce::Colour(0xff494e55));
-    g.setFont(juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::bold)));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(11.0f, juce::Font::bold));
     g.drawText("DAZ CORP", plate.getX() + 162, 19, 120, 18, juce::Justification::centredLeft);
 
     // Header bottom engraved divider
@@ -576,6 +584,15 @@ void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
     g.drawHorizontalLine(headerDividerY, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
     g.setColour(juce::Colours::white.withAlpha(0.35f));
     g.drawHorizontalLine(headerDividerY + 1, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
+}
+
+void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
+{
+    if (chassisBgCache.isNull() || chassisBgCache.getWidth() != getWidth() || chassisBgCache.getHeight() != getHeight())
+        rebuildChassisBackground();
+
+    if (chassisBgCache.isValid())
+        g.drawImageAt(chassisBgCache, 0, 0);
 
     // Recessed Ricochet 4-Wall Perimeter Keyboards panel
     if (showRicochetPanel && !ricochetPanelBounds.isEmpty())
@@ -816,6 +833,8 @@ void SEQLensAudioProcessorEditor::resized()
     placeBottomCombo(gateTypeCombo,  sec3Bottom.removeFromLeft(c3W));
     sec3Bottom.removeFromLeft(c3Gap);
     placeBottomCombo(voicingCombo,   sec3Bottom);
+
+    rebuildChassisBackground();
 }
 
 } // namespace dazcorp

@@ -5,18 +5,6 @@
 namespace dazcorp {
 
 namespace {
-constexpr float kPi = 3.14159265358979323846f;
-constexpr float kTwoPi = 6.28318530717958647692f;
-
-juce::Font makeMono(float h, int style = juce::Font::plain)
-{
-    return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), h, style));
-}
-
-juce::Font makeSans(float h, int style = juce::Font::plain)
-{
-    return juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), h, style));
-}
 
 struct EngineMetaInfo
 {
@@ -73,33 +61,21 @@ bool engineSupportsDrag(SequencerEngineType type)
 MidiLensComponent::MidiLensComponent(SequencerEngineBank& engineBankRef,
                                      MidiVisualFifo& midiFifoRef,
                                      LookaheadStateBuffer& lookaheadRef,
+                                     ChordTrackBuffer& chordTrackRef,
                                      std::atomic<float>& vuLevelAtomic,
                                      std::atomic<bool>& loopFrozenAtomic,
                                      std::function<void(float, float)> onImpulseClick)
     : engineBank(engineBankRef),
       midiFifo(midiFifoRef),
       lookaheadBuffer(lookaheadRef),
+      chordTrackBuffer(chordTrackRef),
       vuSource(vuLevelAtomic),
       loopFrozen(loopFrozenAtomic),
       impulseCallback(std::move(onImpulseClick))
 {
+    lookaheadEngine.setVisualPublishingEnabled(false);
     setMouseCursor(juce::MouseCursor::CrosshairCursor);
     startTimerHz(60);
-}
-
-juce::String MidiLensComponent::formatDurationLabel(double beats)
-{
-    if (beats <= 0.08)  return "1/64";
-    if (beats <= 0.14)  return "1/32";
-    if (beats <= 0.20)  return "1/16T";
-    if (beats <= 0.30)  return "1/16";
-    if (beats <= 0.40)  return "1/8T";
-    if (beats <= 0.65)  return "1/8";
-    if (beats <= 1.25)  return "1/4";
-    if (beats <= 2.50)  return "1/2";
-    if (beats <= 5.00)  return "1 Bar";
-    if (beats <= 10.0)  return "2 Bars";
-    return "4 Bars";
 }
 
 void MidiLensComponent::drawGlowOrb(juce::Graphics& g, float x, float y, float radius, juce::Colour coreColour)
@@ -193,6 +169,11 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
     upcomingCount = 0;
     upcomingElapsedSec = 0.0f;
 
+    cachedChordSnap = chordTrackBuffer.read();
+    cachedChordSnap.enabled = ctx.chordFollowEnabled;
+    cachedChordSnap.totalBars = ctx.chordGridBars;
+    cachedChordSnap.chordTonesOnly = ctx.chordTonesOnly;
+
     const double horizonSec = 2.6;
     const double beatsPerSec = std::max(20.0, ctx.bpm) / 60.0;
 
@@ -218,8 +199,7 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
                     continue;
 
                 const float offsetSec = static_cast<float>(deltaBeats / beatsPerSec);
-                const float rawGate = ev.glide ? std::max(108.0f, ctx.gatePct) : ctx.gatePct;
-                const float effGate = (ctx.isMonophonic && !ev.glide) ? std::min(96.0f, rawGate) : rawGate;
+                const float effGate = computeEffectiveGatePct(ctx.gatePct, ev.glide, ctx.isMonophonic);
                 const float durSec = static_cast<float>((ev.durationBeats / beatsPerSec) * (effGate / 100.0));
 
                 upcoming[upcomingCount++] = {
@@ -248,19 +228,13 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
         const double dtBeats = dt * beatsPerSec;
 
         uint32_t localRng = ctx.engineState.prngState ^ 0xA511E9B3u;
-        auto nextFloat = [&localRng]() noexcept -> float {
-            uint32_t x = localRng;
-            x ^= x << 13u;
-            x ^= x >> 17u;
-            x ^= x << 5u;
-            localRng = (x == 0u) ? 0x5E01E45u : x;
-            return static_cast<float>(localRng & 0x00FFFFFFu) / 16777216.0f;
-        };
+        auto nextFloat = [&localRng]() noexcept -> float { return xorshift32NextFloat(localRng); };
 
+        const double safeBeatsPerBar = std::max(0.25, ctx.beatsPerBar);
         double simBeat = ctx.chordBeatPosition;
         for (double t = dt; t <= horizonSec && upcomingCount < kMaxUpcoming; t += dt)
         {
-            simBeat += dtBeats;
+            simBeat += (dtBeats / safeBeatsPerBar) * 4.0;
             lookaheadEngine.stepPhysics(static_cast<float>(dt), ctx.speedMul, ctx.phys);
             stepAccum += dtBeats * static_cast<double>(ctx.speedMul);
             const bool clockTick = (stepAccum >= ctx.durationBeats);
@@ -272,40 +246,23 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
                 continue;
 
             const int effBaseOct = juce::jlimit(1, 6, ctx.baseOct + trig.octaveOffset);
-            const int midiNote = ctx.chordTrack.quantizeForBeat(
+            const int midiNote = cachedChordSnap.quantizeForBeat(
                 trig.pitchNormalized, simBeat, ctx.rootSemi, ctx.scaleType, effBaseOct, ctx.octSpan, ctx.noteCount);
 
-            int velocity = ctx.baseVel;
-            if (ctx.accentBinary)
-            {
-                velocity = trig.accentHint ? juce::jlimit(1, 127, ctx.baseVel + 28)
-                                           : juce::jlimit(1, 127, static_cast<int>(ctx.baseVel * 0.68f));
-            }
-            else
-            {
-                const float randSpread = (nextFloat() * 2.0f - 1.0f) * ctx.velVar * 48.0f;
-                const float physBoost = trig.velocityMod * 36.0f;
-                velocity = juce::jlimit(14, 127, static_cast<int>(std::round(static_cast<float>(ctx.baseVel) + randSpread + physBoost)));
-            }
+            const auto art = computeNoteArticulation(
+                ctx.baseVel, ctx.velVar, ctx.accentBinary, trig.accentHint, trig.velocityMod,
+                ctx.ratchetMax, ctx.ratchetProb, trig.ratchetHint, trig.glideHint, ctx.glideAmt,
+                ctx.gatePct, ctx.isMonophonic, nextFloat);
 
-            int activeRatchets = 1;
-            if (ctx.ratchetMax > 1 && nextFloat() < ctx.ratchetProb)
-                activeRatchets = ctx.ratchetMax;
-            else if (trig.ratchetHint > 1 && ctx.ratchetMax > 1)
-                activeRatchets = std::min(ctx.ratchetMax, trig.ratchetHint);
-
-            const bool enableGlide = trig.glideHint || (ctx.glideAmt > 0.05f && nextFloat() < ctx.glideAmt);
-            const float rawGate = enableGlide ? std::max(108.0f, ctx.gatePct) : ctx.gatePct;
-            const float effGate = (ctx.isMonophonic && !enableGlide) ? std::min(96.0f, rawGate) : rawGate;
-            const float durSec = static_cast<float>((ctx.durationBeats / beatsPerSec) * (effGate / 100.0));
+            const float durSec = static_cast<float>((ctx.durationBeats / beatsPerSec) * (art.effectiveGatePct / 100.0));
 
             upcoming[upcomingCount++] = {
                 midiNote,
-                velocity,
+                art.velocity,
                 static_cast<float>(t),
                 std::max(0.02f, durSec),
-                activeRatchets,
-                enableGlide,
+                art.ratchets,
+                art.glide,
                 trig.accentHint,
                 false
             };
@@ -400,30 +357,30 @@ void MidiLensComponent::mouseDown(const juce::MouseEvent& e)
 
     if (engineBank.getEngine() == SequencerEngineType::RicochetChamber)
     {
-        constexpr float minX = 0.095f;
-        constexpr float maxX = 0.905f;
-        constexpr float minY = 0.145f;
-        constexpr float maxY = 0.855f;
+        constexpr float minX = RicochetLayout::minX;
+        constexpr float maxX = RicochetLayout::maxX;
+        constexpr float minY = RicochetLayout::minY;
+        constexpr float maxY = RicochetLayout::maxY;
         const auto snap = engineBank.getVisualSnapshot();
         const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
 
         if (ny < minY && nx >= minX && nx <= maxX)
         {
-            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / (maxX - minX)) * static_cast<float>(keyCount)));
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / RicochetLayout::spanX) * static_cast<float>(keyCount)));
             engineBank.toggleWallKey(0, keyIdx);
             lookaheadRefreshCounter = 6;
             return;
         }
         if (ny > maxY && nx >= minX && nx <= maxX)
         {
-            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / (maxX - minX)) * static_cast<float>(keyCount)));
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / RicochetLayout::spanX) * static_cast<float>(keyCount)));
             engineBank.toggleWallKey(2, keyIdx);
             lookaheadRefreshCounter = 6;
             return;
         }
         if (nx < minX && ny >= minY && ny <= maxY)
         {
-            const float along = 1.0f - (ny - minY) / (maxY - minY);
+            const float along = 1.0f - (ny - minY) / RicochetLayout::spanY;
             const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(along * static_cast<float>(keyCount)));
             engineBank.toggleWallKey(3, keyIdx);
             lookaheadRefreshCounter = 6;
@@ -431,7 +388,7 @@ void MidiLensComponent::mouseDown(const juce::MouseEvent& e)
         }
         if (nx > maxX && ny >= minY && ny <= maxY)
         {
-            const float along = 1.0f - (ny - minY) / (maxY - minY);
+            const float along = 1.0f - (ny - minY) / RicochetLayout::spanY;
             const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(along * static_cast<float>(keyCount)));
             engineBank.toggleWallKey(1, keyIdx);
             lookaheadRefreshCounter = 6;
@@ -459,7 +416,8 @@ void MidiLensComponent::mouseDrag(const juce::MouseEvent& e)
     const float ny = (e.position.y - physicsStageBounds.getY()) / physicsStageBounds.getHeight();
     if (eng == SequencerEngineType::RicochetChamber)
     {
-        if (nx < 0.095f || nx > 0.905f || ny < 0.145f || ny > 0.855f)
+        if (nx < RicochetLayout::minX || nx > RicochetLayout::maxX
+            || ny < RicochetLayout::minY || ny > RicochetLayout::maxY)
             return;
     }
 
@@ -511,8 +469,8 @@ void MidiLensComponent::paint(juce::Graphics& g)
         ? (ScaleQuantizer::midiToNoteName(lastMidiNote) + " (#" + juce::String(lastMidiNote) + ")")
         : "---";
 
-    paintAnalogVu(g, vuTop, smoothedVu, "MIDI VEL", velReadout);
-    paintAnalogVu(g, vuBot, smoothedPitchNorm, "MIDI PITCH", pitchReadout);
+    paintAnalogVu(g, vuTop, smoothedVu, "MIDI VEL", velReadout, vuVelDialCache);
+    paintAnalogVu(g, vuBot, smoothedPitchNorm, "MIDI PITCH", pitchReadout, vuPitchDialCache);
 }
 
 void MidiLensComponent::paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds, const VisualSnapshot& snap)
@@ -535,13 +493,13 @@ void MidiLensComponent::paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<flo
     const auto engine = static_cast<SequencerEngineType>(snap.engineIndex);
     const auto meta = getEngineMeta(engine);
 
-    g.setFont(makeMono(10.5f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(10.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xff86efac));
     const juce::String titleStr = juce::String(meta.name) + " · " + juce::String(meta.model);
     g.drawText(titleStr, headerBounds.reduced(8.0f, 0.0f).withWidth(headerBounds.getWidth() * 0.56f),
                juce::Justification::centredLeft, true);
 
-    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(9.2f, juce::Font::plain));
     g.setColour(juce::Colour(0xff8ea69a));
     g.drawText(meta.hint, headerBounds.reduced(8.0f, 0.0f).withTrimmedLeft(headerBounds.getWidth() * 0.50f),
                juce::Justification::centredRight, true);
@@ -570,11 +528,11 @@ void MidiLensComponent::paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<flo
     const bool frozen = loopFrozen.load(std::memory_order_relaxed);
     const juce::String rightFooter = frozen ? "LOOP LOCKED" : "LIVE PHYSICS STREAM";
 
-    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(9.2f, juce::Font::plain));
     g.setColour(juce::Colour(0xff87a598));
     g.drawText(leftFooter, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredLeft, true);
 
-    g.setFont(makeMono(9.2f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(9.2f, juce::Font::bold));
     g.setColour(frozen ? juce::Colour(0xff60a5fa) : juce::Colour(0xff5eead4));
     g.drawText(rightFooter, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredRight, true);
 
@@ -720,7 +678,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             // 16 shift-register bit spokes and glowing orbs
             for (int i = 0; i < 16; ++i)
             {
-                const float a = snap.secondaryPhase + static_cast<float>(i) * (kTwoPi / 16.0f);
+                const float a = snap.secondaryPhase + static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 16.0f);
                 const bool on = ((snap.shiftRegisterBits >> static_cast<unsigned>(i)) & 1u) != 0u;
                 const float r = on ? outerR : innerR;
                 const float px = cx + std::cos(a) * r;
@@ -741,7 +699,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
 
             const juce::String hexStr = "0x" + juce::String::toHexString(static_cast<int>(snap.shiftRegisterBits)).toUpperCase().paddedLeft('0', 4);
             g.setColour(juce::Colour(0xfffcd34d));
-            g.setFont(makeMono(9.5f, juce::Font::bold));
+            g.setFont(AnalogLookAndFeel::makeMonoFont(9.5f, juce::Font::bold));
             g.drawText(hexStr, juce::Rectangle<float>(cx - hubR, cy - 7.0f, hubR * 2.0f, 14.0f), juce::Justification::centred);
             break;
         }
@@ -932,7 +890,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
                 const int pulses = juce::jlimit(2, 16, snap.gearPulses[ring]);
                 for (int k = 0; k < pulses; ++k)
                 {
-                    const float a = snap.gearAngles[ring] + static_cast<float>(k) * (kTwoPi / static_cast<float>(pulses));
+                    const float a = snap.gearAngles[ring] + static_cast<float>(k) * (juce::MathConstants<float>::twoPi / static_cast<float>(pulses));
                     const float px = cx + std::cos(a) * r;
                     const float py = cy + std::sin(a) * r;
                     drawGlowOrb(g, px, py, k == 0 ? 5.6f : 3.6f,
@@ -951,7 +909,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             std::array<juce::Point<float>, 8> nodes {};
             for (int i = 0; i < 8; ++i)
             {
-                const float a = static_cast<float>(i) * (kTwoPi / 8.0f) - kPi * 0.5f;
+                const float a = static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 8.0f) - juce::MathConstants<float>::halfPi;
                 nodes[static_cast<size_t>(i)] = { cx + std::cos(a) * r, cy + std::sin(a) * r };
             }
 
@@ -992,13 +950,14 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
         case SequencerEngineType::RicochetChamber:
         default:
         {
-            const float sideW = w * 0.095f;
-            const float topH  = h * 0.145f;
+            const float sideW = w * RicochetLayout::minX;
+            const float topH  = h * RicochetLayout::minY;
             const float innerX = ox + sideW;
             const float innerY = oy + topH;
             const float innerW = w - sideW * 2.0f;
             const float innerH = h - topH * 2.0f;
             const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
+            refreshCachedWallLabels(snap, keyCount);
 
             // Inner chamber border
             g.setColour(juce::Colour(0xff487e66).withAlpha(0.45f));
@@ -1018,26 +977,6 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
                 g.setColour(juce::Colour(0xff3c5a4d));
                 g.drawRect(cc[0] + 1.0f, cc[1] + 1.0f, sideW - 2.0f, topH - 2.0f, 1.0f);
             }
-
-            auto getWallKeyNoteName = [&](int wallIdx, int keyIdx) -> juce::String {
-                const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
-                float pitchNorm = 0.0f;
-                if (keyCount > 1)
-                {
-                    if (cfg.orderMode == 1)
-                        pitchNorm = static_cast<float>(keyCount - 1 - keyIdx) / static_cast<float>(keyCount - 1);
-                    else if (cfg.orderMode == 2)
-                        pitchNorm = std::abs(static_cast<float>(keyIdx) - static_cast<float>(keyCount - 1) * 0.5f)
-                                  / std::max(0.5f, static_cast<float>(keyCount - 1) * 0.5f);
-                    else
-                        pitchNorm = static_cast<float>(keyIdx) / static_cast<float>(keyCount - 1);
-                }
-                const int shiftedOct = juce::jlimit(1, 6, cachedCtx.baseOct + cfg.octaveOffset);
-                const int midi = cachedCtx.chordTrack.quantizeForBeat(
-                    pitchNorm, cachedCtx.chordBeatPosition, cachedCtx.rootSemi, cachedCtx.scaleType,
-                    shiftedOct, cachedCtx.octSpan, keyCount);
-                return ScaleQuantizer::midiToNoteName(midi);
-            };
 
             auto drawKeyRect = [&](juce::Rectangle<float> r, int wallIdx, int keyIdx) {
                 const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
@@ -1078,9 +1017,10 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
                 if (canFitLabel)
                 {
                     const float fontSz = (isVert && kr.getHeight() < 16.0f) ? 7.5f : 8.5f;
-                    g.setFont(makeMono(fontSz, juce::Font::bold));
+                    g.setFont(AnalogLookAndFeel::makeMonoFont(fontSz, juce::Font::bold));
                     g.setColour(flash > 0.25f ? juce::Colour(0xff07100c) : juce::Colour(0xffe2ece6).withAlpha(0.88f));
-                    g.drawText(getWallKeyNoteName(wallIdx, keyIdx), kr, juce::Justification::centred, false);
+                    g.drawText(cachedWallLabels[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)],
+                               kr, juce::Justification::centred, false);
                 }
             };
 
@@ -1139,7 +1079,7 @@ void MidiLensComponent::paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<fl
     g.setColour(juce::Colour(0xff1d232b));
     g.drawHorizontalLine(static_cast<int>(headerBounds.getBottom()), panelBounds.getX() + 1.0f, panelBounds.getRight() - 1.0f);
 
-    g.setFont(makeMono(10.5f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(10.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xfff3b64c));
     g.drawText("Real-Time MIDI Lens", headerBounds.reduced(8.0f, 0.0f).withWidth(headerBounds.getWidth() * 0.54f),
                juce::Justification::centredLeft, true);
@@ -1153,7 +1093,7 @@ void MidiLensComponent::paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<fl
         if (lastGlide)
             liveStr += " · GLIDE";
     }
-    g.setFont(makeMono(9.5f, juce::Font::plain));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(9.5f, juce::Font::plain));
     g.setColour(juce::Colour(0xffcfd6de));
     g.drawText(liveStr, headerBounds.reduced(8.0f, 0.0f).withTrimmedLeft(headerBounds.getWidth() * 0.44f),
                juce::Justification::centredRight, true);
@@ -1173,9 +1113,9 @@ void MidiLensComponent::paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<fl
 
     const int gateInt = static_cast<int>(std::round(cachedCtx.gatePct));
     const juce::String gateStr = "GATE " + juce::String(gateInt) + "%" + (gateInt > 100 ? " (LEGATO)" : "");
-    const juce::String durStr = "DUR " + formatDurationLabel(cachedCtx.durationBeats);
+    const juce::String durStr = "DUR " + juce::String(ScaleQuantizer::formatDurationLabel(cachedCtx.durationBeats));
 
-    g.setFont(makeMono(9.2f, juce::Font::plain));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(9.2f, juce::Font::plain));
     g.setColour(juce::Colour(0xff909ca8));
     g.drawText(gateStr, footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredLeft, true);
     g.drawText(durStr,  footerBounds.reduced(8.0f, 0.0f), juce::Justification::centredRight, true);
@@ -1331,22 +1271,64 @@ void MidiLensComponent::paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> 
     g.fillPath(botTri);
 
     // Subtle PAST / UPCOMING legends
-    g.setFont(makeMono(8.5f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(8.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xff94a3b8).withAlpha(0.62f));
     g.drawText("PAST",     area.reduced(6.0f, 3.0f).withHeight(11.0f), juce::Justification::centredLeft);
     g.drawText("UPCOMING", area.reduced(6.0f, 3.0f).withHeight(11.0f), juce::Justification::centredRight);
 }
 
-void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level,
-                                      const juce::String& label, const juce::String& readout)
+void MidiLensComponent::refreshCachedWallLabels(const VisualSnapshot& snap, int keyCount)
 {
-    // Dark recessed meter housing with bottom readout bar (matching VuMeter.tsx)
-    g.setColour(juce::Colour(0xff191c20));
-    g.fillRoundedRectangle(area, 3.5f);
+    const int activeBar = cachedChordSnap.enabled ? cachedChordSnap.getBarIndexForBeat(cachedCtx.chordBeatPosition) : -1;
+    uint64_t hash = 1469598103934665603ULL;
+    auto mix = [&](uint64_t v) noexcept {
+        hash ^= v;
+        hash *= 1099511628211ULL;
+    };
+    mix(static_cast<uint64_t>(keyCount));
+    mix(static_cast<uint64_t>(cachedCtx.rootSemi));
+    mix(static_cast<uint64_t>(cachedCtx.scaleType));
+    mix(static_cast<uint64_t>(cachedCtx.baseOct));
+    mix(static_cast<uint64_t>(cachedCtx.octSpan));
+    mix(static_cast<uint64_t>(activeBar + 2));
+    mix(static_cast<uint64_t>(cachedChordSnap.revision));
+    mix(static_cast<uint64_t>(cachedChordSnap.enabled ? 1 : 0));
+    mix(static_cast<uint64_t>(cachedChordSnap.chordTonesOnly ? 1 : 0));
+    for (size_t w = 0; w < 4; ++w)
+    {
+        mix(static_cast<uint64_t>(snap.wallConfigs[w].octaveOffset + 8));
+        mix(static_cast<uint64_t>(snap.wallConfigs[w].orderMode));
+    }
 
-    const float footerH = 16.0f;
-    const auto dialArea = area.reduced(2.5f).withTrimmedBottom(footerH);
-    const auto barArea  = area.reduced(4.0f, 1.0f).withTrimmedTop(area.getHeight() - footerH - 1.0f);
+    if (hash == cachedWallLabelsKey)
+        return;
+    cachedWallLabelsKey = hash;
+
+    for (int w = 0; w < 4; ++w)
+    {
+        const auto& cfg = snap.wallConfigs[static_cast<size_t>(w)];
+        const int shiftedOct = juce::jlimit(1, 6, cachedCtx.baseOct + cfg.octaveOffset);
+        for (int k = 0; k < keyCount; ++k)
+        {
+            const float pitchNorm = RicochetLayout::computeWallKeyPitchNorm(k, keyCount, cfg.orderMode);
+            const int midi = cachedChordSnap.quantizeForBeat(
+                pitchNorm, cachedCtx.chordBeatPosition, cachedCtx.rootSemi, cachedCtx.scaleType,
+                shiftedOct, cachedCtx.octSpan, keyCount);
+            cachedWallLabels[static_cast<size_t>(w)][static_cast<size_t>(k)] = ScaleQuantizer::midiToNoteName(midi);
+        }
+    }
+}
+
+void MidiLensComponent::ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel)
+{
+    if (w <= 4 || h <= 4)
+        return;
+    if (cache.isValid() && cache.getWidth() == w && cache.getHeight() == h)
+        return;
+
+    cache = juce::Image(juce::Image::ARGB, w, h, true);
+    juce::Graphics g(cache);
+    const auto dialArea = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
 
     // Warm incandescent 1970s amber-cream backlit meter face
     juce::ColourGradient glow(juce::Colour(0xffffebb8), dialArea.getCentreX(), dialArea.getBottom(),
@@ -1355,7 +1337,75 @@ void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> 
     g.setGradientFill(glow);
     g.fillRoundedRectangle(dialArea, 2.5f);
 
+    const float pivotX = dialArea.getCentreX();
+    const float pivotY = dialArea.getBottom() + dialArea.getHeight() * 0.16f;
+    const float arcR = juce::jmin(dialArea.getWidth() * 0.45f, dialArea.getHeight() * 0.80f);
+    const float startAngle = -0.86f;
+    const float endAngle   =  0.86f;
+
+    const float splitAngle = isVel ? (startAngle + (96.0f / 127.0f) * (endAngle - startAngle)) : endAngle;
+    juce::Path mainArc;
+    mainArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, startAngle, splitAngle, true);
+    g.setColour(juce::Colour(0xff26190c));
+    g.strokePath(mainArc, juce::PathStrokeType(1.4f));
+
+    if (isVel)
+    {
+        juce::Path accentArc;
+        accentArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, splitAngle, endAngle, true);
+        g.setColour(juce::Colour(0xffa61e16));
+        g.strokePath(accentArc, juce::PathStrokeType(2.2f));
+    }
+
+    static const char* velLabels[5]   = { "0", "32", "64", "96", "127" };
+    static const char* pitchLabels[5] = { "C1", "C2", "C4", "C6", "C7" };
+
+    g.setFont(AnalogLookAndFeel::makeMonoFont(7.5f, juce::Font::bold));
+    for (int i = 0; i <= 8; ++i)
+    {
+        const float t = static_cast<float>(i) / 8.0f;
+        const float a = startAngle + t * (endAngle - startAngle) - juce::MathConstants<float>::halfPi;
+        const bool isMajor = (i % 2 == 0);
+        const bool isAccent = isVel && (t >= 0.74f);
+        g.setColour(isAccent ? juce::Colour(0xffa61e16) : juce::Colour(0xff26190c));
+
+        const float rIn  = isMajor ? arcR - 4.5f : arcR - 2.8f;
+        const float rOut = isMajor ? arcR + 3.0f : arcR + 1.6f;
+        g.drawLine(pivotX + std::cos(a) * rIn,  pivotY + std::sin(a) * rIn,
+                   pivotX + std::cos(a) * rOut, pivotY + std::sin(a) * rOut,
+                   isMajor ? 1.3f : 0.85f);
+
+        if (isMajor)
+        {
+            const float lx = pivotX + std::cos(a) * (arcR + 9.5f);
+            const float ly = pivotY + std::sin(a) * (arcR + 9.5f);
+            const char* txt = isVel ? velLabels[i / 2] : pitchLabels[i / 2];
+            g.drawText(txt, juce::Rectangle<float>(lx - 11.0f, ly - 4.5f, 22.0f, 9.0f), juce::Justification::centred);
+        }
+    }
+
+    g.setColour(juce::Colour(0xff423422));
+    g.drawRoundedRectangle(dialArea, 2.5f, 1.0f);
+}
+
+void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level,
+                                      const juce::String& label, const juce::String& readout,
+                                      juce::Image& dialCache)
+{
+    // Dark recessed meter housing with bottom readout bar (matching VuMeter.tsx)
+    g.setColour(juce::Colour(0xff191c20));
+    g.fillRoundedRectangle(area, 3.5f);
+
+    const float footerH = 16.0f;
+    const auto dialArea = area.reduced(2.5f).withTrimmedBottom(footerH);
+    const auto barArea  = area.reduced(4.0f, 1.0f).withTrimmedTop(area.getHeight() - footerH - 1.0f);
     const bool isVel = (label == "MIDI VEL");
+
+    const auto dialInt = dialArea.toNearestInt();
+    ensureVuDialCache(dialCache, dialInt.getWidth(), dialInt.getHeight(), isVel);
+    if (dialCache.isValid())
+        g.drawImageAt(dialCache, dialInt.getX(), dialInt.getY());
+
     const float pivotX = dialArea.getCentreX();
     const float pivotY = dialArea.getBottom() + dialArea.getHeight() * 0.16f;
     const float arcR = juce::jmin(dialArea.getWidth() * 0.45f, dialArea.getHeight() * 0.80f);
@@ -1364,53 +1414,10 @@ void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> 
 
     {
         juce::Graphics::ScopedSaveState clipState(g);
-        g.reduceClipRegion(dialArea.toNearestInt());
+        g.reduceClipRegion(dialInt);
 
-        // Concentric main scale arc
-        const float splitAngle = isVel ? (startAngle + (96.0f / 127.0f) * (endAngle - startAngle)) : endAngle;
-        juce::Path mainArc;
-        mainArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, startAngle, splitAngle, true);
-        g.setColour(juce::Colour(0xff26190c));
-        g.strokePath(mainArc, juce::PathStrokeType(1.4f));
-
-        if (isVel)
-        {
-            juce::Path accentArc;
-            accentArc.addCentredArc(pivotX, pivotY, arcR, arcR, 0.0f, splitAngle, endAngle, true);
-            g.setColour(juce::Colour(0xffa61e16));
-            g.strokePath(accentArc, juce::PathStrokeType(2.2f));
-        }
-
-        // Calibrated ticks & scale labels
-        const char* velLabels[5]   = { "0", "32", "64", "96", "127" };
-        const char* pitchLabels[5] = { "C1", "C2", "C4", "C6", "C7" };
-
-        g.setFont(makeMono(7.5f, juce::Font::bold));
-        for (int i = 0; i <= 8; ++i)
-        {
-            const float t = static_cast<float>(i) / 8.0f;
-            const float a = startAngle + t * (endAngle - startAngle) - kPi * 0.5f;
-            const bool isMajor = (i % 2 == 0);
-            const bool isAccent = isVel && (t >= 0.74f);
-            g.setColour(isAccent ? juce::Colour(0xffa61e16) : juce::Colour(0xff26190c));
-
-            const float rIn  = isMajor ? arcR - 4.5f : arcR - 2.8f;
-            const float rOut = isMajor ? arcR + 3.0f : arcR + 1.6f;
-            g.drawLine(pivotX + std::cos(a) * rIn,  pivotY + std::sin(a) * rIn,
-                       pivotX + std::cos(a) * rOut, pivotY + std::sin(a) * rOut,
-                       isMajor ? 1.3f : 0.85f);
-
-            if (isMajor)
-            {
-                const float lx = pivotX + std::cos(a) * (arcR + 9.5f);
-                const float ly = pivotY + std::sin(a) * (arcR + 9.5f);
-                const char* txt = isVel ? velLabels[i / 2] : pitchLabels[i / 2];
-                g.drawText(txt, juce::Rectangle<float>(lx - 11.0f, ly - 4.5f, 22.0f, 9.0f), juce::Justification::centred);
-            }
-        }
-
-        // Concentric calibrated needle
-        const float needleAngle = startAngle + juce::jlimit(0.0f, 1.0f, level) * (endAngle - startAngle) - kPi * 0.5f;
+        // Live calibrated needle
+        const float needleAngle = startAngle + juce::jlimit(0.0f, 1.0f, level) * (endAngle - startAngle) - juce::MathConstants<float>::halfPi;
         g.setColour(juce::Colour(0xff1a1108));
         g.drawLine(pivotX, pivotY,
                    pivotX + std::cos(needleAngle) * (arcR + 2.5f),
@@ -1421,16 +1428,12 @@ void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> 
         g.fillEllipse(pivotX - 6.0f, pivotY - 6.0f, 12.0f, 12.0f);
     }
 
-    // Subtle glass top reflection & inner rim on dial window
-    g.setColour(juce::Colour(0xff423422));
-    g.drawRoundedRectangle(dialArea, 2.5f, 1.0f);
-
     // Bottom dark bezel readout bar (Label left, live value right)
-    g.setFont(makeSans(8.2f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeSansFont(8.2f, juce::Font::bold));
     g.setColour(juce::Colour(0xff9aa3ae));
     g.drawText(label, barArea, juce::Justification::centredLeft, true);
 
-    g.setFont(makeMono(8.5f, juce::Font::bold));
+    g.setFont(AnalogLookAndFeel::makeMonoFont(8.5f, juce::Font::bold));
     g.setColour(juce::Colour(0xfff3be59));
     g.drawText(readout, barArea, juce::Justification::centredRight, true);
 

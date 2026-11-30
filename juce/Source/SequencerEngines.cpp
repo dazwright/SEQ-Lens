@@ -3,11 +3,6 @@
 
 namespace dazcorp {
 
-namespace {
-constexpr float kPi = 3.14159265358979323846f;
-constexpr float kTwoPi = 6.28318530717958647692f;
-}
-
 SequencerEngineBank::SequencerEngineBank()
 {
     for (auto& mask : wallKeyMasks)
@@ -18,12 +13,7 @@ SequencerEngineBank::SequencerEngineBank()
 
 float SequencerEngineBank::nextRandFloat() noexcept
 {
-    uint32_t x = prngState;
-    x ^= x << 13u;
-    x ^= x >> 17u;
-    x ^= x << 5u;
-    prngState = (x == 0u) ? 0x5E01E45u : x;
-    return static_cast<float>(prngState & 0x00FFFFFFu) / 16777216.0f;
+    return xorshift32NextFloat(prngState);
 }
 
 int SequencerEngineBank::nextRandInt(int upperExclusive) noexcept
@@ -141,8 +131,7 @@ void SequencerEngineBank::toggleWallKey(int wallIndex, int keyIndex) noexcept
         return;
 
     const uint16_t bit = static_cast<uint16_t>(1u << static_cast<unsigned>(keyIndex));
-    const uint16_t prev = wallKeyMasks[static_cast<size_t>(wallIndex)].fetch_xor(bit, std::memory_order_relaxed);
-    wallConfigs[static_cast<size_t>(wallIndex)].keyMask = static_cast<uint16_t>(prev ^ bit);
+    wallKeyMasks[static_cast<size_t>(wallIndex)].fetch_xor(bit, std::memory_order_relaxed);
 }
 
 void SequencerEngineBank::setWallKeyMask(int wallIndex, uint16_t mask) noexcept
@@ -151,7 +140,6 @@ void SequencerEngineBank::setWallKeyMask(int wallIndex, uint16_t mask) noexcept
         return;
 
     wallKeyMasks[static_cast<size_t>(wallIndex)].store(mask, std::memory_order_relaxed);
-    wallConfigs[static_cast<size_t>(wallIndex)].keyMask = mask;
 }
 
 void SequencerEngineBank::setEngine(SequencerEngineType type)
@@ -188,8 +176,8 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
         {
             turingOmega = juce::jlimit(-10.0f, 10.0f, turingOmega + (cx - 0.5f) * 5.0f);
             float a = std::atan2(cy - 0.5f, cx - 0.5f) - turingAngle;
-            a = std::fmod(std::fmod(a, kTwoPi) + kTwoPi, kTwoPi);
-            const unsigned bitIdx = static_cast<unsigned>(a / kTwoPi * 16.0f) & 15u;
+            a = std::fmod(std::fmod(a, juce::MathConstants<float>::twoPi) + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
+            const unsigned bitIdx = static_cast<unsigned>(a / juce::MathConstants<float>::twoPi * 16.0f) & 15u;
             turingReg ^= static_cast<uint16_t>(1u << bitIdx);
             turingFlipFlash = 1.0f;
             break;
@@ -229,8 +217,8 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
         }
 
         case SequencerEngineType::HapaxVector:
-            hapaxPhaseA = std::fmod(hapaxPhaseA + (cx - 0.5f) * kPi * 0.65f + kTwoPi, kTwoPi);
-            hapaxPhaseB = std::fmod(hapaxPhaseB + (cy - 0.5f) * kPi * 0.65f + kTwoPi, kTwoPi);
+            hapaxPhaseA = std::fmod(hapaxPhaseA + (cx - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
+            hapaxPhaseB = std::fmod(hapaxPhaseB + (cy - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
             break;
 
         case SequencerEngineType::T1Euclidean:
@@ -246,7 +234,7 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             float bestDist = 10.0f;
             for (int i = 0; i < 8; ++i)
             {
-                const float a = static_cast<float>(i) * (kTwoPi / 8.0f) - kPi * 0.5f;
+                const float a = static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 8.0f) - juce::MathConstants<float>::halfPi;
                 const float nx = 0.5f + std::cos(a) * 0.34f;
                 const float ny = 0.5f + std::sin(a) * 0.34f;
                 const float d = std::hypot(cx - nx, cy - ny);
@@ -277,8 +265,21 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
     }
 }
 
+void SequencerEngineBank::applyPendingImpulse() noexcept
+{
+    if (pendingImpulseReady.exchange(false, std::memory_order_acquire))
+    {
+        injectImpulse(pendingImpulseX.load(std::memory_order_relaxed),
+                      pendingImpulseY.load(std::memory_order_relaxed));
+        visualPublishAccumSec = 1.0f; // push fresh snapshot immediately after interaction
+    }
+}
+
 void SequencerEngineBank::stepPhysics(float dtSeconds, float speedScale, const PhysicsParameters& params)
 {
+    applyPendingImpulse();
+    visualPublishAccumSec += dtSeconds;
+
     const float dt = juce::jlimit(0.0005f, 0.04f, dtSeconds * juce::jlimit(0.25f, 4.0f, speedScale));
 
     for (auto& f : gridFlash)
@@ -435,12 +436,12 @@ void SequencerEngineBank::stepTuring(float dt, const PhysicsParameters& p)
 {
     constexpr float targetOmega = 2.6f;
     turingOmega += (targetOmega - turingOmega) * dt * (1.2f + p.friction * 3.0f);
-    turingAngle = std::fmod(turingAngle + turingOmega * dt, kTwoPi);
+    turingAngle = std::fmod(turingAngle + turingOmega * dt, juce::MathConstants<float>::twoPi);
 
     activeBodyCount = 16;
     for (int i = 0; i < 16; ++i)
     {
-        const float a = turingAngle + static_cast<float>(i) * (kTwoPi / 16.0f);
+        const float a = turingAngle + static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 16.0f);
         const bool bitOn = ((turingReg >> i) & 1u) != 0;
         const float r = bitOn ? 0.34f : 0.22f;
         bodies[static_cast<size_t>(i)] = {
@@ -604,8 +605,8 @@ void SequencerEngineBank::stepPlayGrid(float dt, const PhysicsParameters& p)
 
 void SequencerEngineBank::stepHapax(float dt, const PhysicsParameters& p)
 {
-    hapaxPhaseA = std::fmod(hapaxPhaseA + dt * (1.4f + p.gravity * 2.6f), kTwoPi);
-    hapaxPhaseB = std::fmod(hapaxPhaseB + dt * (2.1f + p.chaos * 3.1f), kTwoPi);
+    hapaxPhaseA = std::fmod(hapaxPhaseA + dt * (1.4f + p.gravity * 2.6f), juce::MathConstants<float>::twoPi);
+    hapaxPhaseB = std::fmod(hapaxPhaseB + dt * (2.1f + p.chaos * 3.1f), juce::MathConstants<float>::twoPi);
 
     activeBodyCount = 12;
     for (int i = 0; i < 12; ++i)
@@ -621,9 +622,9 @@ void SequencerEngineBank::stepT1(float dt, const PhysicsParameters& p)
 {
     juce::ignoreUnused(p);
     constexpr float baseRot = 1.75f;
-    gearAngle[0] = std::fmod(gearAngle[0] + dt * baseRot, kTwoPi);
-    gearAngle[1] = std::fmod(gearAngle[1] - dt * baseRot * 0.75f, kTwoPi);
-    gearAngle[2] = std::fmod(gearAngle[2] + dt * baseRot * 0.5f, kTwoPi);
+    gearAngle[0] = std::fmod(gearAngle[0] + dt * baseRot, juce::MathConstants<float>::twoPi);
+    gearAngle[1] = std::fmod(gearAngle[1] - dt * baseRot * 0.75f, juce::MathConstants<float>::twoPi);
+    gearAngle[2] = std::fmod(gearAngle[2] + dt * baseRot * 0.5f, juce::MathConstants<float>::twoPi);
 
     activeBodyCount = 15;
     int idx = 0;
@@ -633,7 +634,7 @@ void SequencerEngineBank::stepT1(float dt, const PhysicsParameters& p)
         const int count = 5;
         for (int k = 0; k < count && idx < 15; ++k)
         {
-            const float a = gearAngle[static_cast<size_t>(ring)] + static_cast<float>(k) * (kTwoPi / static_cast<float>(count));
+            const float a = gearAngle[static_cast<size_t>(ring)] + static_cast<float>(k) * (juce::MathConstants<float>::twoPi / static_cast<float>(count));
             bodies[static_cast<size_t>(idx++)] = {
                 0.5f + std::cos(a) * radii[ring],
                 0.5f + std::sin(a) * radii[ring],
@@ -654,7 +655,7 @@ void SequencerEngineBank::stepStochas(float dt, const PhysicsParameters& p)
 
     for (int i = 0; i < 8; ++i)
     {
-        const float a = static_cast<float>(i) * (kTwoPi / 8.0f) - kPi * 0.5f;
+        const float a = static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 8.0f) - juce::MathConstants<float>::halfPi;
         bodies[static_cast<size_t>(i)] = {
             0.5f + std::cos(a) * 0.34f,
             0.5f + std::sin(a) * 0.34f,
@@ -687,12 +688,12 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
     const int keyCount = juce::jlimit(2, 16, p.noteCount);
     lastWallKeyCount = keyCount;
 
-    constexpr float minX = 0.095f;
-    constexpr float maxX = 0.905f;
-    constexpr float minY = 0.145f;
-    constexpr float maxY = 0.855f;
-    constexpr float spanX = maxX - minX;
-    constexpr float spanY = maxY - minY;
+    constexpr float minX = RicochetLayout::minX;
+    constexpr float maxX = RicochetLayout::maxX;
+    constexpr float minY = RicochetLayout::minY;
+    constexpr float maxY = RicochetLayout::maxY;
+    constexpr float spanX = RicochetLayout::spanX;
+    constexpr float spanY = RicochetLayout::spanY;
 
     const float grav = (p.gravity - 0.12f) * 1.15f;
     const float bounce = juce::jlimit(0.68f, 1.04f, 1.02f - p.friction * 0.34f);
@@ -711,17 +712,7 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
             return;
         }
 
-        float pitchNorm = 0.0f;
-        if (keyCount > 1)
-        {
-            if (cfg.orderMode == 1)
-                pitchNorm = static_cast<float>(keyCount - 1 - keyIdx) / static_cast<float>(keyCount - 1);
-            else if (cfg.orderMode == 2)
-                pitchNorm = std::abs(static_cast<float>(keyIdx) - static_cast<float>(keyCount - 1) * 0.5f)
-                          / std::max(0.5f, static_cast<float>(keyCount - 1) * 0.5f);
-            else
-                pitchNorm = static_cast<float>(keyIdx) / static_cast<float>(keyCount - 1);
-        }
+        const float pitchNorm = RicochetLayout::computeWallKeyPitchNorm(keyIdx, keyCount, cfg.orderMode);
 
         wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)] = 1.0f;
         collisionTriggerPending = true;
@@ -870,13 +861,27 @@ bool SequencerEngineBank::applyBooleanLogic(bool bitA, bool bitB, LogicGateMode 
     return fire;
 }
 
+void SequencerEngineBank::consumePendingCollision(SequencerTrigger& out, bool& bitA, bool& bitB) noexcept
+{
+    out.pitchNormalized = collisionPitchNorm;
+    out.octaveOffset = collisionOctaveOffset;
+    out.velocityMod = collisionVelMod;
+    out.accentHint = collisionAccent;
+    out.glideHint = collisionGlide;
+    bitA = true;
+    bitB = (collisionVelMod >= 0.0f);
+    collisionTriggerPending = false;
+    collisionOctaveOffset = 0;
+}
+
 SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& params, bool clockTickOccurred)
 {
     SequencerTrigger out {};
 
     if (!clockTickOccurred && !collisionTriggerPending)
     {
-        publishSnapshot(false, false, prevLogicState);
+        if (publishVisualsEnabled && visualPublishAccumSec >= (1.0f / 65.0f))
+            publishSnapshot(false, false, prevLogicState);
         return out;
     }
 
@@ -899,31 +904,15 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
     {
         if (!collisionTriggerPending)
         {
-            publishSnapshot(false, false, prevLogicState);
+            if (publishVisualsEnabled && visualPublishAccumSec >= (1.0f / 65.0f))
+                publishSnapshot(false, false, prevLogicState);
             return out;
         }
-
-        out.pitchNormalized = collisionPitchNorm;
-        out.octaveOffset = collisionOctaveOffset;
-        out.velocityMod = collisionVelMod;
-        out.accentHint = collisionAccent;
-        out.glideHint = collisionGlide;
-        bitA = true;
-        bitB = (collisionVelMod >= 0.0f);
-        collisionTriggerPending = false;
-        collisionOctaveOffset = 0;
+        consumePendingCollision(out, bitA, bitB);
     }
     else if (collisionTriggerPending && !clockTickOccurred)
     {
-        out.pitchNormalized = collisionPitchNorm;
-        out.octaveOffset = collisionOctaveOffset;
-        out.velocityMod = collisionVelMod;
-        out.accentHint = collisionAccent;
-        out.glideHint = collisionGlide;
-        bitA = true;
-        bitB = (collisionVelMod >= 0.0f);
-        collisionTriggerPending = false;
-        collisionOctaveOffset = 0;
+        consumePendingCollision(out, bitA, bitB);
     }
     else
     {
@@ -1076,6 +1065,10 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
 
 void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
 {
+    if (!publishVisualsEnabled)
+        return;
+
+    visualPublishAccumSec = 0.0f;
     const int writeIdx = 1 - activeSnapshotIndex.load(std::memory_order_relaxed);
     auto& dst = snapshots[writeIdx];
 
@@ -1116,7 +1109,10 @@ void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
 VisualSnapshot SequencerEngineBank::getVisualSnapshot() const
 {
     const int readIdx = activeSnapshotIndex.load(std::memory_order_acquire);
-    return snapshots[readIdx];
+    VisualSnapshot copy = snapshots[readIdx];
+    for (size_t w = 0; w < 4; ++w)
+        copy.wallConfigs[w].keyMask = wallKeyMasks[w].load(std::memory_order_relaxed);
+    return copy;
 }
 
 EngineSimState SequencerEngineBank::captureSimState() const noexcept

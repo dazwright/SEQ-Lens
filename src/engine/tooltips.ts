@@ -472,6 +472,13 @@ export function getSwitchAndSelectorTooltips(params: SeqLensParams) {
       tone: 'amber',
     } as TooltipSpec,
 
+    chordProgressionPreset: {
+      title: 'Popular Chord Progressions',
+      body: 'Populates the chord grid with classic pop, electronic, modal, jazz, lo-fi, or Andalusian progressions automatically transposed to your selected Root key.',
+      context: `Linked to selected Root key: ${rootName}. Changing Root automatically transposes the active preset.`,
+      tone: 'amber',
+    } as TooltipSpec,
+
     ratchets: {
       title: 'Ratchets (Retriggers)',
       body: 'Subdivides a single note step into rapid-fire repeated bursts (2x, 3x, or 4x) for IDM and trap rolls.',

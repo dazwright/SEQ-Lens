@@ -179,6 +179,16 @@ public:
                                 bool enabled);
     static void drawWalnutSideCheek(juce::Graphics& g, juce::Rectangle<int> bounds, bool isLeft);
     static void drawChassisScrew(juce::Graphics& g, float cx, float cy, float radius);
+
+    static juce::Font makeMonoFont(float height, int styleFlags = juce::Font::plain)
+    {
+        return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), height, styleFlags));
+    }
+
+    static juce::Font makeSansFont(float height, int styleFlags = juce::Font::plain)
+    {
+        return juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), height, styleFlags));
+    }
 };
 
 } // namespace dazcorp

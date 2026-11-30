@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "AnalogLookAndFeel.h"
 #include "SequencerEngines.h"
 #include "ScaleQuantizer.h"
 #include "ChordTrack.h"
@@ -46,6 +47,7 @@ struct LookaheadSnapshot
     double durationBeats = 0.25;
     double internalBeatPosition = 0.0;
     double chordBeatPosition = 0.0;
+    double beatsPerBar = 4.0;
     double stepAccumulatorBeats = 0.0;
     double simTimeSec = 0.0;
     float speedMul = 1.0f;
@@ -67,21 +69,34 @@ struct LookaheadSnapshot
     double loopLengthBeats = 8.0;
     size_t frozenCount = 0;
     std::array<CapturedNoteEvent, kMaxFrozenPreview> frozenEvents {};
-    ChordTrackSnapshot chordTrack {};
+    bool chordFollowEnabled = false;
+    int chordGridBars = 8;
+    bool chordTonesOnly = false;
     uint64_t revision = 0;
 };
 
 /**
  * Lock-free double-buffered lookahead state snapshot passed from audio thread to GUI thread.
+ * Supports zero-copy in-place writes via beginWrite() / commitWrite().
  */
 class LookaheadStateBuffer
 {
 public:
+    LookaheadSnapshot& beginWrite() noexcept
+    {
+        writeIdx = 1 - activeIndex.load(std::memory_order_relaxed);
+        return buffers[writeIdx];
+    }
+
+    void commitWrite() noexcept
+    {
+        activeIndex.store(writeIdx, std::memory_order_release);
+    }
+
     void publish(const LookaheadSnapshot& snap) noexcept
     {
-        const int writeIdx = 1 - activeIndex.load(std::memory_order_relaxed);
-        buffers[writeIdx] = snap;
-        activeIndex.store(writeIdx, std::memory_order_release);
+        beginWrite() = snap;
+        commitWrite();
     }
 
     LookaheadSnapshot read() const noexcept
@@ -92,6 +107,7 @@ public:
 
 private:
     LookaheadSnapshot buffers[2];
+    int writeIdx = 1;
     std::atomic<int> activeIndex { 0 };
 };
 
@@ -147,6 +163,7 @@ public:
     MidiLensComponent(SequencerEngineBank& engineBankRef,
                       MidiVisualFifo& midiFifoRef,
                       LookaheadStateBuffer& lookaheadRef,
+                      ChordTrackBuffer& chordTrackRef,
                       std::atomic<float>& vuLevelAtomic,
                       std::atomic<bool>& loopFrozenAtomic,
                       std::function<void(float, float)> onImpulseClick);
@@ -168,26 +185,29 @@ private:
     void timerCallback() override;
     void updatePhosphorTrails(const VisualSnapshot& snap);
     void recomputeUpcomingEvents(const LookaheadSnapshot& ctx);
+    void refreshCachedWallLabels(const VisualSnapshot& snap, int keyCount);
+    static void ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel);
 
     void paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds, const VisualSnapshot& snap);
     void paintPhysicsStage(juce::Graphics& g, juce::Rectangle<float> area, const VisualSnapshot& snap);
     void paintMidiRollPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds);
     void paintMidiRoll(juce::Graphics& g, juce::Rectangle<float> area);
     void paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> area, float level,
-                       const juce::String& label, const juce::String& readout);
+                       const juce::String& label, const juce::String& readout, juce::Image& dialCache);
 
     static void drawGlowOrb(juce::Graphics& g, float x, float y, float radius, juce::Colour coreColour);
-    static juce::String formatDurationLabel(double durationBeats);
 
     SequencerEngineBank& engineBank;
     MidiVisualFifo& midiFifo;
     LookaheadStateBuffer& lookaheadBuffer;
+    ChordTrackBuffer& chordTrackBuffer;
     std::atomic<float>& vuSource;
     std::atomic<bool>& loopFrozen;
     std::function<void(float, float)> impulseCallback;
 
     SequencerEngineBank lookaheadEngine;
     LookaheadSnapshot cachedCtx {};
+    ChordTrackSnapshot cachedChordSnap {};
     std::array<MidiLensEvent, 64> history {};
     size_t historyHead = 0;
 
@@ -204,6 +224,12 @@ private:
     int lastTrailEngine = -1;
     std::array<TrailPoint, kTrailLen> primaryTrail {};
     std::array<std::array<TrailPoint, 10>, 8> multiTrails {};
+
+    // Cached static VU dial faces & Ricochet wall note names to avoid 60fps allocations
+    juce::Image vuVelDialCache;
+    juce::Image vuPitchDialCache;
+    std::array<std::array<juce::String, 16>, 4> cachedWallLabels {};
+    uint64_t cachedWallLabelsKey = 0;
 
     float smoothedVu = 0.0f;
     float smoothedPitchNorm = 0.5f;

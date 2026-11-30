@@ -1,12 +1,35 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include "ScaleQuantizer.h"
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 
 namespace dazcorp {
+
+struct RicochetLayout
+{
+    static constexpr float minX  = 0.095f;
+    static constexpr float maxX  = 0.905f;
+    static constexpr float minY  = 0.145f;
+    static constexpr float maxY  = 0.855f;
+    static constexpr float spanX = maxX - minX;
+    static constexpr float spanY = maxY - minY;
+
+    static float computeWallKeyPitchNorm(int keyIdx, int keyCount, int orderMode) noexcept
+    {
+        if (keyCount <= 1)
+            return 0.0f;
+        if (orderMode == 1)
+            return static_cast<float>(keyCount - 1 - keyIdx) / static_cast<float>(keyCount - 1);
+        if (orderMode == 2)
+            return std::abs(static_cast<float>(keyIdx) - static_cast<float>(keyCount - 1) * 0.5f)
+                 / std::max(0.5f, static_cast<float>(keyCount - 1) * 0.5f);
+        return static_cast<float>(keyIdx) / static_cast<float>(keyCount - 1);
+    }
+};
 
 enum class SequencerEngineType : int
 {
@@ -189,8 +212,19 @@ public:
     /** Evaluates clock tick or physics collision and returns a trigger with pitch & bit streams. */
     SequencerTrigger evaluateStep(const PhysicsParameters& params, bool clockTickOccurred);
 
-    /** Applies an interactive impulse from the UI canvas (normalized [0..1] coordinates). */
+    /** Applies an interactive impulse synchronously (audio thread). */
     void injectImpulse(float normX, float normY);
+
+    /** Thread-safe UI impulse queue drained by the audio thread in stepPhysics(). */
+    void queueImpulse(float normX, float normY) noexcept
+    {
+        pendingImpulseX.store(normX, std::memory_order_relaxed);
+        pendingImpulseY.store(normY, std::memory_order_relaxed);
+        pendingImpulseReady.store(true, std::memory_order_release);
+    }
+
+    /** Controls whether VisualSnapshot double-buffer copies are emitted (disable for lookahead scratch instances). */
+    void setVisualPublishingEnabled(bool enabled) noexcept { publishVisualsEnabled = enabled; }
 
     /** Copies latest thread-safe snapshot for the 60fps UI lens. */
     VisualSnapshot getVisualSnapshot() const;
@@ -207,6 +241,8 @@ public:
 private:
     float nextRandFloat() noexcept;
     int nextRandInt(int upperExclusive) noexcept;
+    void applyPendingImpulse() noexcept;
+    void consumePendingCollision(SequencerTrigger& out, bool& bitA, bool& bitB) noexcept;
 
     void initTables();
     bool applyBooleanLogic(bool bitA, bool bitB, LogicGateMode mode, GateTriggerType gateType, bool& shouldHold);
@@ -301,7 +337,14 @@ private:
     bool collisionGlide = false;
     int stepCounter = 0;
 
+    // Lock-free UI-to-audio impulse handoff
+    std::atomic<bool> pendingImpulseReady { false };
+    std::atomic<float> pendingImpulseX { 0.5f };
+    std::atomic<float> pendingImpulseY { 0.5f };
+
     // Double-buffered snapshot for lock-free UI reads
+    bool publishVisualsEnabled = true;
+    float visualPublishAccumSec = 0.0f;
     VisualSnapshot snapshots[2];
     std::atomic<int> activeSnapshotIndex { 0 };
     void publishSnapshot(bool bitA, bool bitB, bool logicOut);

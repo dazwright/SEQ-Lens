@@ -66,6 +66,58 @@ SEQLensAudioProcessor::SEQLensAudioProcessor()
       ),
       apvts(*this, nullptr, "SEQLensState", createParameterLayout())
 {
+    params.sequencerEngine = apvts.getRawParameterValue(ParamIDs::sequencerEngine);
+    params.syncToDaw       = apvts.getRawParameterValue(ParamIDs::syncToDaw);
+    params.durationDiv     = apvts.getRawParameterValue(ParamIDs::durationDiv);
+    params.rootNote        = apvts.getRawParameterValue(ParamIDs::rootNote);
+    params.scaleType       = apvts.getRawParameterValue(ParamIDs::scaleType);
+    params.accentMode      = apvts.getRawParameterValue(ParamIDs::accentMode);
+    params.ratchetCount    = apvts.getRawParameterValue(ParamIDs::ratchetCount);
+    params.mutationRate    = apvts.getRawParameterValue(ParamIDs::mutationRate);
+    params.loopFreeze      = apvts.getRawParameterValue(ParamIDs::loopFreeze);
+    params.loopBars        = apvts.getRawParameterValue(ParamIDs::loopBars);
+    params.logicMode       = apvts.getRawParameterValue(ParamIDs::logicMode);
+    params.gateType        = apvts.getRawParameterValue(ParamIDs::gateType);
+    params.voicingMode     = apvts.getRawParameterValue(ParamIDs::voicingMode);
+
+    params.wallOn    = { apvts.getRawParameterValue(ParamIDs::wallTopOn),
+                         apvts.getRawParameterValue(ParamIDs::wallRightOn),
+                         apvts.getRawParameterValue(ParamIDs::wallBottomOn),
+                         apvts.getRawParameterValue(ParamIDs::wallLeftOn) };
+    params.wallOct   = { apvts.getRawParameterValue(ParamIDs::wallTopOct),
+                         apvts.getRawParameterValue(ParamIDs::wallRightOct),
+                         apvts.getRawParameterValue(ParamIDs::wallBottomOct),
+                         apvts.getRawParameterValue(ParamIDs::wallLeftOct) };
+    params.wallOrder = { apvts.getRawParameterValue(ParamIDs::wallTopOrder),
+                         apvts.getRawParameterValue(ParamIDs::wallRightOrder),
+                         apvts.getRawParameterValue(ParamIDs::wallBottomOrder),
+                         apvts.getRawParameterValue(ParamIDs::wallLeftOrder) };
+
+    params.chordFollowOn   = apvts.getRawParameterValue(ParamIDs::chordFollowOn);
+    params.chordGridBars   = apvts.getRawParameterValue(ParamIDs::chordGridBars);
+    params.chordMatchMode  = apvts.getRawParameterValue(ParamIDs::chordMatchMode);
+
+    static constexpr const char* kRangeParamIds[static_cast<size_t>(RangeParamSlot::Count)] = {
+        ParamIDs::tempoBpm,
+        ParamIDs::speedMult,
+        ParamIDs::noteCount,
+        ParamIDs::baseOctave,
+        ParamIDs::octaveRange,
+        ParamIDs::physicsGravity,
+        ParamIDs::physicsFriction,
+        ParamIDs::physicsChaos,
+        ParamIDs::gateLengthPct,
+        ParamIDs::velocityBase,
+        ParamIDs::velocityVariety,
+        ParamIDs::ratchetProb,
+        ParamIDs::glideAmount
+    };
+
+    for (size_t i = 0; i < static_cast<size_t>(RangeParamSlot::Count); ++i)
+    {
+        params.rangedParams[i]    = apvts.getParameter(kRangeParamIds[i]);
+        params.rangedRawValues[i] = apvts.getRawParameterValue(kRangeParamIds[i]);
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::createParameterLayout()
@@ -83,8 +135,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
 
     // Duration from 1/64th notes up to 4-bar drones (MuseBud style)
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
-        ParamIDs::durationDiv, "Note Duration",
-        juce::StringArray{ "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars" }, 2));
+        ParamIDs::durationDiv, "Note Duration", ScaleQuantizer::getDurationLabels(), 2));
 
     p.push_back(std::make_unique<juce::AudioParameterInt>(
         ParamIDs::noteCount, "Number of Notes", 1, 16, 8));
@@ -161,30 +212,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
     return { p.begin(), p.end() };
 }
 
-double SEQLensAudioProcessor::durationIndexToBeats(int idx) noexcept
-{
-    static constexpr double kTable[11] = {
-        0.0625,          // 1/64
-        0.125,           // 1/32
-        0.25,            // 1/16
-        1.0 / 6.0,       // 1/16T
-        0.5,             // 1/8
-        1.0 / 3.0,       // 1/8T
-        1.0,             // 1/4
-        2.0,             // 1/2
-        4.0,             // 1 Bar
-        8.0,             // 2 Bars
-        16.0             // 4 Bars
-    };
-    return kTable[juce::jlimit(0, 10, idx)];
-}
-
 void SEQLensAudioProcessor::prepareToPlay(double sampleRate, int)
 {
     currentSampleRate = std::max(8000.0, sampleRate);
     totalSamplesElapsed = 0;
     internalBeatPosition = 0.0;
     stepAccumulatorBeats = 0.0;
+    lookaheadPublishAccumSec = 0.0;
+    wasHostPlaying = false;
+    lastHostPpqBeat = -1.0;
     lastSustainedNote = -1;
 
     for (auto& o : pendingNoteOffs) o.active = false;
@@ -244,13 +280,17 @@ float SEQLensAudioProcessor::getParamRangeEndNormalized(RangeParamSlot slot) con
     return idx < paramRanges.size() ? paramRanges[idx].endNormalized.load(std::memory_order_relaxed) : 0.5f;
 }
 
-float SEQLensAudioProcessor::sampleRangedParam(RangeParamSlot slot, const char* paramId) noexcept
+float SEQLensAudioProcessor::sampleRangedParam(RangeParamSlot slot) noexcept
 {
-    auto* param = apvts.getParameter(paramId);
-    const float base = apvts.getRawParameterValue(paramId)->load();
     const auto idx = static_cast<size_t>(slot);
+    if (idx >= paramRanges.size())
+        return 0.0f;
 
-    if (param == nullptr || idx >= paramRanges.size() || !paramRanges[idx].active.load(std::memory_order_relaxed))
+    auto* rawVal = params.rangedRawValues[idx];
+    const float base = rawVal != nullptr ? rawVal->load(std::memory_order_relaxed) : 0.0f;
+    auto* param = params.rangedParams[idx];
+
+    if (param == nullptr || !paramRanges[idx].active.load(std::memory_order_relaxed))
         return base;
 
     const float endVal = param->convertFrom0to1(paramRanges[idx].endNormalized.load(std::memory_order_relaxed));
@@ -269,9 +309,10 @@ void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
                                           double durationBeats,
                                           float gatePercent,
                                           int ratchets,
-                                          bool glide,
+                                          bool enableGlide,
                                           float glideAmt,
                                           bool accent,
+                                          bool isMonophonic,
                                           double samplesPerBeat,
                                           bool fromLoop)
 {
@@ -279,7 +320,6 @@ void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
     const int clampedNote = juce::jlimit(0, 127, midiNote);
     const int clampedVel = juce::jlimit(1, 127, velocity);
     const int clampedRatchets = juce::jlimit(1, 4, ratchets);
-    const bool isMonophonic = static_cast<int>(apvts.getRawParameterValue(ParamIDs::voicingMode)->load()) == 1;
 
     // In Monophonic mode, immediately send Note-Off for any active notes & cancel queued prior ratchets
     if (isMonophonic)
@@ -297,7 +337,6 @@ void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
     }
 
     // Send CC65 Portamento On/Off and CC5 Portamento Time for Glide / Slide
-    const bool enableGlide = glide || (glideAmt > 0.05f && rng.nextFloat() < glideAmt);
     midiOut.addEvent(juce::MidiMessage::controllerEvent(channel, 65, enableGlide ? 127 : 0), sampleOffset);
     if (enableGlide)
     {
@@ -306,8 +345,7 @@ void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
     }
 
     const double totalDurationSamples = std::max(256.0, durationBeats * samplesPerBeat);
-    const float rawGate = enableGlide ? std::max(108.0f, gatePercent) : gatePercent;
-    const float effectiveGate = (isMonophonic && !enableGlide) ? std::min(96.0f, rawGate) : rawGate;
+    const float effectiveGate = computeEffectiveGatePct(gatePercent, enableGlide, isMonophonic);
     const double subStepSamples = totalDurationSamples / static_cast<double>(clampedRatchets);
     const int64_t holdSamples = static_cast<int64_t>(std::max(128.0, subStepSamples * (static_cast<double>(effectiveGate) / 100.0)));
     const int64_t absNow = totalSamplesElapsed + static_cast<int64_t>(sampleOffset);
@@ -383,78 +421,100 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     if (clearLoopRequested.exchange(false, std::memory_order_relaxed))
         loopBuffer.reset();
 
-    const int engineIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::sequencerEngine)->load());
+    const int engineIdx = static_cast<int>(params.sequencerEngine->load(std::memory_order_relaxed));
     engineBank.setEngine(static_cast<SequencerEngineType>(engineIdx));
 
-    engineBank.setWallConfig(0,
-        apvts.getRawParameterValue(ParamIDs::wallTopOn)->load() > 0.5f,
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallTopOct)->load()),
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallTopOrder)->load()));
-    engineBank.setWallConfig(1,
-        apvts.getRawParameterValue(ParamIDs::wallRightOn)->load() > 0.5f,
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallRightOct)->load()),
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallRightOrder)->load()));
-    engineBank.setWallConfig(2,
-        apvts.getRawParameterValue(ParamIDs::wallBottomOn)->load() > 0.5f,
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallBottomOct)->load()),
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallBottomOrder)->load()));
-    engineBank.setWallConfig(3,
-        apvts.getRawParameterValue(ParamIDs::wallLeftOn)->load() > 0.5f,
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallLeftOct)->load()),
-        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallLeftOrder)->load()));
+    for (size_t w = 0; w < 4; ++w)
+    {
+        engineBank.setWallConfig(static_cast<int>(w),
+            params.wallOn[w]->load(std::memory_order_relaxed) > 0.5f,
+            static_cast<int>(params.wallOct[w]->load(std::memory_order_relaxed)),
+            static_cast<int>(params.wallOrder[w]->load(std::memory_order_relaxed)));
+    }
 
-    const bool syncDaw = apvts.getRawParameterValue(ParamIDs::syncToDaw)->load() > 0.5f;
-    double bpm = static_cast<double>(sampleRangedParam(RangeParamSlot::TempoBpm, ParamIDs::tempoBpm));
+    const bool syncDaw = params.syncToDaw->load(std::memory_order_relaxed) > 0.5f;
+    double bpm = static_cast<double>(sampleRangedParam(RangeParamSlot::TempoBpm));
     bool isTransportPlaying = true;
+    double beatsPerBar = 4.0;
     bool hasHostPpq = false;
     double hostPpqBeat = 0.0;
+    bool hasHostBarPosition = false;
+    double hostBarPosition = 0.0;
 
-    if (syncDaw)
+    // Always read DAW playhead bar/beat position when hosted so the chord grid follows the DAW timeline
+    if (auto* ph = getPlayHead())
     {
-        if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
         {
-            if (auto pos = ph->getPosition())
+            if (pos->getTimeSignature().hasValue())
+            {
+                const auto ts = *pos->getTimeSignature();
+                if (ts.numerator > 0 && ts.denominator > 0)
+                    beatsPerBar = static_cast<double>(ts.numerator) * (4.0 / static_cast<double>(ts.denominator));
+            }
+
+            if (pos->getPpqPosition().hasValue())
+            {
+                hasHostPpq = true;
+                hostPpqBeat = *pos->getPpqPosition();
+            }
+
+            // Use exact DAW barCount + bar offset when available so 4/4, 3/4, 6/8, and meter changes stay exact
+            if (pos->getBarCount().hasValue() && hasHostPpq && pos->getPpqPositionOfLastBarStart().hasValue())
+            {
+                const double barNum = static_cast<double>(*pos->getBarCount());
+                const double barFrac = juce::jlimit(
+                    0.0, 0.999999,
+                    (hostPpqBeat - *pos->getPpqPositionOfLastBarStart()) / std::max(0.25, beatsPerBar));
+                hostBarPosition = barNum + barFrac;
+                hasHostBarPosition = true;
+            }
+            else if (hasHostPpq)
+            {
+                hostBarPosition = hostPpqBeat / std::max(0.25, beatsPerBar);
+                hasHostBarPosition = true;
+            }
+
+            if (hasHostBarPosition && hostBarPosition > -1e-4 && hostBarPosition < 0.0)
+                hostBarPosition = 0.0;
+
+            if (syncDaw)
             {
                 if (pos->getBpm().hasValue() && *pos->getBpm() > 10.0)
                     bpm = *pos->getBpm();
-                if (pos->getPpqPosition().hasValue())
-                {
-                    hasHostPpq = true;
-                    hostPpqBeat = *pos->getPpqPosition();
-                }
                 isTransportPlaying = pos->getIsPlaying();
             }
         }
     }
 
-    const float speedMul = sampleRangedParam(RangeParamSlot::SpeedMult, ParamIDs::speedMult);
-    const int durIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::durationDiv)->load());
-    const double durationBeats = durationIndexToBeats(durIdx);
-    const int noteCount = juce::jlimit(1, 16, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::NoteCount, ParamIDs::noteCount))));
-    const int rootSemi = static_cast<int>(apvts.getRawParameterValue(ParamIDs::rootNote)->load());
-    const auto scaleType = static_cast<ScaleType>(static_cast<int>(apvts.getRawParameterValue(ParamIDs::scaleType)->load()));
-    const int baseOct = juce::jlimit(1, 6, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::BaseOctave, ParamIDs::baseOctave))));
-    const int octSpan = juce::jlimit(1, 5, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::OctaveRange, ParamIDs::octaveRange))));
+    const float speedMul = sampleRangedParam(RangeParamSlot::SpeedMult);
+    const int durIdx = static_cast<int>(params.durationDiv->load(std::memory_order_relaxed));
+    const double durationBeats = ScaleQuantizer::durationIndexToBeats(durIdx);
+    const int noteCount = juce::jlimit(1, 16, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::NoteCount))));
+    const int rootSemi = static_cast<int>(params.rootNote->load(std::memory_order_relaxed));
+    const auto scaleType = static_cast<ScaleType>(static_cast<int>(params.scaleType->load(std::memory_order_relaxed)));
+    const int baseOct = juce::jlimit(1, 6, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::BaseOctave))));
+    const int octSpan = juce::jlimit(1, 5, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::OctaveRange))));
 
     PhysicsParameters phys {};
-    phys.gravity = sampleRangedParam(RangeParamSlot::Gravity, ParamIDs::physicsGravity);
-    phys.friction = sampleRangedParam(RangeParamSlot::Friction, ParamIDs::physicsFriction);
-    phys.chaos = sampleRangedParam(RangeParamSlot::Chaos, ParamIDs::physicsChaos);
-    phys.mutationRate = apvts.getRawParameterValue(ParamIDs::mutationRate)->load();
+    phys.gravity = sampleRangedParam(RangeParamSlot::Gravity);
+    phys.friction = sampleRangedParam(RangeParamSlot::Friction);
+    phys.chaos = sampleRangedParam(RangeParamSlot::Chaos);
+    phys.mutationRate = params.mutationRate->load(std::memory_order_relaxed);
     phys.noteCount = noteCount;
-    phys.logicMode = static_cast<LogicGateMode>(static_cast<int>(apvts.getRawParameterValue(ParamIDs::logicMode)->load()));
-    phys.gateType = static_cast<GateTriggerType>(static_cast<int>(apvts.getRawParameterValue(ParamIDs::gateType)->load()));
+    phys.logicMode = static_cast<LogicGateMode>(static_cast<int>(params.logicMode->load(std::memory_order_relaxed)));
+    phys.gateType = static_cast<GateTriggerType>(static_cast<int>(params.gateType->load(std::memory_order_relaxed)));
 
-    const float gatePct = sampleRangedParam(RangeParamSlot::GateLengthPct, ParamIDs::gateLengthPct);
-    const int baseVel = juce::jlimit(1, 127, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::VelocityBase, ParamIDs::velocityBase))));
-    const float velVar = sampleRangedParam(RangeParamSlot::VelocityVariety, ParamIDs::velocityVariety);
-    const bool accentBinary = apvts.getRawParameterValue(ParamIDs::accentMode)->load() > 0.5f;
-    const int ratchetMax = static_cast<int>(apvts.getRawParameterValue(ParamIDs::ratchetCount)->load()) + 1;
-    const float ratchetProb = sampleRangedParam(RangeParamSlot::RatchetProb, ParamIDs::ratchetProb);
-    const float glideAmt = sampleRangedParam(RangeParamSlot::GlideAmount, ParamIDs::glideAmount);
+    const float gatePct = sampleRangedParam(RangeParamSlot::GateLengthPct);
+    const int baseVel = juce::jlimit(1, 127, static_cast<int>(std::round(sampleRangedParam(RangeParamSlot::VelocityBase))));
+    const float velVar = sampleRangedParam(RangeParamSlot::VelocityVariety);
+    const bool accentBinary = params.accentMode->load(std::memory_order_relaxed) > 0.5f;
+    const int ratchetMax = static_cast<int>(params.ratchetCount->load(std::memory_order_relaxed)) + 1;
+    const float ratchetProb = sampleRangedParam(RangeParamSlot::RatchetProb);
+    const float glideAmt = sampleRangedParam(RangeParamSlot::GlideAmount);
 
-    const bool loopFreezeNow = apvts.getRawParameterValue(ParamIDs::loopFreeze)->load() > 0.5f;
-    const int loopBarsIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::loopBars)->load());
+    const bool loopFreezeNow = params.loopFreeze->load(std::memory_order_relaxed) > 0.5f;
+    const int loopBarsIdx = static_cast<int>(params.loopBars->load(std::memory_order_relaxed));
     static constexpr double kBarsTable[4] = { 1.0, 2.0, 4.0, 8.0 };
     const double loopBarsVal = kBarsTable[juce::jlimit(0, 3, loopBarsIdx)];
 
@@ -473,25 +533,51 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const double samplesPerBeat = (60.0 / std::max(20.0, bpm)) * currentSampleRate;
     const double blockSeconds = static_cast<double>(numSamples) / currentSampleRate;
     const double blockBeats = static_cast<double>(numSamples) / samplesPerBeat;
-    const bool isMonophonic = static_cast<int>(apvts.getRawParameterValue(ParamIDs::voicingMode)->load()) == 1;
+    const bool isMonophonic = static_cast<int>(params.voicingMode->load(std::memory_order_relaxed)) == 1;
 
-    ChordTrackSnapshot chordSnap = chordTrackBuffer.read();
-    chordSnap.enabled = apvts.getRawParameterValue(ParamIDs::chordFollowOn)->load() > 0.5f;
-    const int chordBarsIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::chordGridBars)->load());
-    chordSnap.totalBars = (chordBarsIdx == 1) ? 16 : (chordBarsIdx == 2 ? 32 : 8);
-    chordSnap.chordTonesOnly = static_cast<int>(apvts.getRawParameterValue(ParamIDs::chordMatchMode)->load()) == 1;
+    const bool chordFollowOn = params.chordFollowOn->load(std::memory_order_relaxed) > 0.5f;
+    const int chordBarsIdx = static_cast<int>(params.chordGridBars->load(std::memory_order_relaxed));
+    const int chordGridBars = (chordBarsIdx == 1) ? 16 : (chordBarsIdx == 2 ? 32 : 8);
+    const bool chordTonesOnly = static_cast<int>(params.chordMatchMode->load(std::memory_order_relaxed)) == 1;
 
-    const double chordBeatNow = hasHostPpq ? hostPpqBeat : internalBeatPosition;
-
-    auto publishLookahead = [&](bool running) noexcept
+    if (chordFollowOn)
     {
-        LookaheadSnapshot snap {};
+        audioChordCache = chordTrackBuffer.read();
+        audioChordCache.enabled = true;
+        audioChordCache.totalBars = chordGridBars;
+        audioChordCache.chordTonesOnly = chordTonesOnly;
+    }
+
+    auto quantizeNote = [&](float pitchNorm, double beatPos, int effectiveBaseOct) noexcept -> int
+    {
+        if (chordFollowOn)
+            return audioChordCache.quantizeForBeat(pitchNorm, beatPos, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
+        return ScaleQuantizer::quantizeNormalized(pitchNorm, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
+    };
+
+    const double chordBeatNow = (hasHostBarPosition ? hostBarPosition : (internalBeatPosition / std::max(0.25, beatsPerBar))) * 4.0;
+
+    auto publishLookahead = [&](bool running, double publishedChordBeat) noexcept
+    {
+        beatPositionAtomic.store(publishedChordBeat, std::memory_order_relaxed);
+        lookaheadPublishAccumSec += blockSeconds;
+
+        if (!editorOpen.load(std::memory_order_relaxed))
+            return;
+
+        const bool force = forceLookaheadPublish.exchange(false, std::memory_order_relaxed);
+        if (!force && lookaheadPublishAccumSec < (1.0 / 60.0))
+            return;
+
+        lookaheadPublishAccumSec = 0.0;
+        auto& snap = lookaheadBuffer.beginWrite();
         snap.engineState = engineBank.captureSimState();
         snap.phys = phys;
         snap.bpm = bpm;
         snap.durationBeats = durationBeats;
         snap.internalBeatPosition = internalBeatPosition;
-        snap.chordBeatPosition = chordBeatNow;
+        snap.chordBeatPosition = publishedChordBeat;
+        snap.beatsPerBar = beatsPerBar;
         snap.stepAccumulatorBeats = stepAccumulatorBeats;
         snap.simTimeSec = static_cast<double>(totalSamplesElapsed) / currentSampleRate;
         snap.speedMul = speedMul;
@@ -511,20 +597,42 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         snap.isFrozen = loopBuffer.getIsFrozen();
         snap.isPlaying = running;
         snap.loopLengthBeats = loopBuffer.getLoopLengthBeats();
-        if (snap.isFrozen)
-            snap.frozenCount = loopBuffer.copyFrozenEvents(snap.frozenEvents.data(), LookaheadSnapshot::kMaxFrozenPreview);
-        snap.chordTrack = chordSnap;
+        snap.frozenCount = snap.isFrozen
+            ? loopBuffer.copyFrozenEvents(snap.frozenEvents.data(), LookaheadSnapshot::kMaxFrozenPreview)
+            : 0;
+        snap.chordFollowEnabled = chordFollowOn;
+        snap.chordGridBars = chordGridBars;
+        snap.chordTonesOnly = chordTonesOnly;
         snap.revision = ++lookaheadRevision;
-        lookaheadBuffer.publish(snap);
-        beatPositionAtomic.store(hasHostPpq ? hostPpqBeat : internalBeatPosition, std::memory_order_relaxed);
+        lookaheadBuffer.commitWrite();
     };
 
     if (!isTransportPlaying && syncDaw)
     {
+        wasHostPlaying = false;
+        if (hasHostPpq)
+            lastHostPpqBeat = hostPpqBeat;
         vuLevel.store(vuLevel.load(std::memory_order_relaxed) * 0.92f, std::memory_order_relaxed);
-        publishLookahead(false);
+        publishLookahead(false, chordBeatNow);
         totalSamplesElapsed += static_cast<int64_t>(numSamples);
         return;
+    }
+
+    // Align step clock cleanly when DAW starts playback or seeks/loops to a new bar (e.g. Bar 2)
+    if (syncDaw && hasHostPpq)
+    {
+        const bool transportRestarted = !wasHostPlaying;
+        const bool transportJumped = (lastHostPpqBeat >= 0.0) &&
+            (std::abs(hostPpqBeat - lastHostPpqBeat) > blockBeats * 2.5 + 0.25);
+        if (transportRestarted || transportJumped)
+        {
+            const double scaledPpq = std::max(0.0, hostPpqBeat) * static_cast<double>(speedMul);
+            stepAccumulatorBeats = std::fmod(scaledPpq, durationBeats);
+            if (stepAccumulatorBeats < 1e-4)
+                stepAccumulatorBeats = durationBeats; // fire cleanly right on the downbeat of the start bar
+        }
+        lastHostPpqBeat = hostPpqBeat + blockBeats;
+        wasHostPlaying = true;
     }
 
     engineBank.stepPhysics(static_cast<float>(blockSeconds), speedMul, phys);
@@ -538,15 +646,16 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             prevBeat, internalBeatPosition, phys.mutationRate, rng,
             [&](const CapturedNoteEvent& ev)
             {
-                const float replayGate = sampleRangedParam(RangeParamSlot::GateLengthPct, ParamIDs::gateLengthPct);
+                const float replayGate = sampleRangedParam(RangeParamSlot::GateLengthPct);
+                const bool replayGlide = ev.glide || (glideAmt > 0.05f && rng.nextFloat() < glideAmt);
                 emitNoteEvent(midiMessages, 0, ev.midiNote, ev.velocity,
-                              ev.durationBeats, replayGate, ev.ratchets, ev.glide, glideAmt, ev.accent, samplesPerBeat, true);
+                              ev.durationBeats, replayGate, ev.ratchets, replayGlide, glideAmt, ev.accent, isMonophonic, samplesPerBeat, true);
             },
             [&](int oldNote)
             {
                 const float norm = juce::jlimit(0.0f, 1.0f, static_cast<float>(oldNote - baseOct * 12) / static_cast<float>(octSpan * 12)
                                                 + (rng.nextFloat() - 0.5f) * 0.25f);
-                return chordSnap.quantizeForBeat(norm, chordBeatNow, rootSemi, scaleType, baseOct, octSpan, noteCount);
+                return quantizeNote(norm, chordBeatNow, baseOct);
             });
     }
     else
@@ -560,37 +669,25 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         if (trig.fired)
         {
             const int effectiveBaseOct = juce::jlimit(1, 6, baseOct + trig.octaveOffset);
-            const int midiNote = chordSnap.quantizeForBeat(
-                trig.pitchNormalized, chordBeatNow, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
+            const int midiNote = quantizeNote(trig.pitchNormalized, chordBeatNow, effectiveBaseOct);
 
-            int velocity = baseVel;
-            if (accentBinary)
-            {
-                velocity = trig.accentHint ? juce::jlimit(1, 127, baseVel + 28)
-                                           : juce::jlimit(1, 127, static_cast<int>(baseVel * 0.68f));
-            }
-            else
-            {
-                const float randSpread = (rng.nextFloat() * 2.0f - 1.0f) * velVar * 48.0f;
-                const float physBoost = trig.velocityMod * 36.0f;
-                velocity = juce::jlimit(14, 127, static_cast<int>(std::round(static_cast<float>(baseVel) + randSpread + physBoost)));
-            }
+            const auto art = computeNoteArticulation(
+                baseVel, velVar, accentBinary, trig.accentHint, trig.velocityMod,
+                ratchetMax, ratchetProb, trig.ratchetHint, trig.glideHint, glideAmt,
+                gatePct, isMonophonic, [this]() noexcept { return rng.nextFloat(); });
 
-            int activeRatchets = 1;
-            if (ratchetMax > 1 && rng.nextFloat() < ratchetProb)
-                activeRatchets = ratchetMax;
-            else if (trig.ratchetHint > 1 && ratchetMax > 1)
-                activeRatchets = std::min(ratchetMax, trig.ratchetHint);
+            emitNoteEvent(midiMessages, 0, midiNote, art.velocity,
+                          durationBeats, gatePct, art.ratchets, art.glide, glideAmt, trig.accentHint, isMonophonic, samplesPerBeat, false);
 
-            emitNoteEvent(midiMessages, 0, midiNote, velocity,
-                          durationBeats, gatePct, activeRatchets, trig.glideHint, glideAmt, trig.accentHint, samplesPerBeat, false);
-
-            loopBuffer.recordEvent(internalBeatPosition, midiNote, velocity,
-                                   durationBeats, gatePct, activeRatchets, trig.glideHint, trig.accentHint);
+            loopBuffer.recordEvent(internalBeatPosition, midiNote, art.velocity,
+                                   durationBeats, gatePct, art.ratchets, art.glide, trig.accentHint);
         }
     }
 
-    publishLookahead(true);
+    const double chordBeatAfterBlock = hasHostBarPosition
+        ? (hostBarPosition + (blockBeats / std::max(0.25, beatsPerBar))) * 4.0
+        : (internalBeatPosition / std::max(0.25, beatsPerBar)) * 4.0;
+    publishLookahead(true, chordBeatAfterBlock);
     totalSamplesElapsed += static_cast<int64_t>(numSamples);
 }
 

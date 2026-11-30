@@ -2,8 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { ChordBlock, ChordGridBars, ChordMatchMode, ScaleId } from '../engine/types';
 import {
+  CHORD_PROGRESSION_CATEGORIES,
+  CHORD_PROGRESSION_PRESETS,
   getBarIndexForBeat,
   getChordToneNames,
+  getProgressionChordNames,
   parseChordSymbol,
   resolveActiveHarmony,
 } from '../engine/chords';
@@ -17,11 +20,15 @@ interface ChordTrackGridProps {
   beatPosition: number;
   fallbackRoot: number;
   fallbackScale: ScaleId;
+  selectedPresetId: string;
+  onSelectPreset: (presetId: string) => void;
   onChangeTotalBars: (bars: ChordGridBars) => void;
   onChangeMatchMode: (mode: ChordMatchMode) => void;
   onChangeChords: (next: ChordBlock[]) => void;
+  onSeekBar?: (barIndex: number) => void;
   barsTooltip: TooltipSpec;
   matchModeTooltip: TooltipSpec;
+  presetTooltip: TooltipSpec;
 }
 
 type DragMode = 'move' | 'resize-left' | 'resize-right';
@@ -86,11 +93,15 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
   beatPosition,
   fallbackRoot,
   fallbackScale,
+  selectedPresetId,
+  onSelectPreset,
   onChangeTotalBars,
   onChangeMatchMode,
   onChangeChords,
+  onSeekBar,
   barsTooltip,
   matchModeTooltip,
+  presetTooltip,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(chords[0]?.id ?? null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -331,6 +342,47 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Popular Chord Progressions Dropdown (transposed to selected Root key) */}
+          <ControlTooltip tooltip={presetTooltip}>
+            <label className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold text-[#31353a] whitespace-nowrap">
+                Progressions ({ROOT_NAMES[fallbackRoot] ?? 'C'})
+              </span>
+              <select
+                value={selectedPresetId}
+                onChange={(e) => {
+                  if (e.target.value) onSelectPreset(e.target.value);
+                }}
+                aria-label="Popular Chord Progressions"
+                className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-[11px] px-2 py-1 rounded-[3px] border border-[#555b63] max-w-[275px] cursor-pointer"
+              >
+                <option value="" className="bg-[#181a1d] text-[#9ea6b0]">
+                  Custom / Load Progression…
+                </option>
+                {CHORD_PROGRESSION_CATEGORIES.map((category) => (
+                  <optgroup
+                    key={category}
+                    label={category}
+                    className="bg-[#121417] text-[#a7b0ba] font-semibold"
+                  >
+                    {CHORD_PROGRESSION_PRESETS.filter((p) => p.category === category).map((preset) => {
+                      const chordList = getProgressionChordNames(preset, fallbackRoot).join(' – ');
+                      return (
+                        <option
+                          key={preset.id}
+                          value={preset.id}
+                          className="bg-[#181a1d] text-[#f2f4f7]"
+                        >
+                          {preset.roman} ({chordList}) · {preset.name}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          </ControlTooltip>
+
           {/* 8 / 16 / 32 Bar Length Selector */}
           <ControlTooltip tooltip={barsTooltip}>
             <div className="flex items-center gap-1.5">
@@ -417,7 +469,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
               : 'min-w-[520px]'
           }
         >
-          {/* Bar Ruler */}
+          {/* Bar Ruler (click any bar to cue playhead; syncs to DAW playhead in VST3/AU) */}
           <div
             className="grid border-x border-t border-[#3b414a] rounded-t-[3px] bg-[#14171a] select-none"
             style={{ gridTemplateColumns: `repeat(${totalBars}, minmax(0, 1fr))` }}
@@ -426,18 +478,21 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
               const isPhraseStart = barIdx > 0 && barIdx % 4 === 0;
               const isCurrent = barIdx === activeBar;
               return (
-                <div
+                <button
                   key={barIdx}
-                  className={`py-1 px-1 text-center font-mono-tech text-[9.5px] leading-none border-r last:border-r-0 ${
+                  type="button"
+                  onClick={() => onSeekBar?.(barIdx)}
+                  title={`Click to cue playhead to Bar ${barIdx + 1} (syncs to DAW playhead automatically in VST3/AU)`}
+                  className={`py-1 px-1 text-center font-mono-tech text-[9.5px] leading-none border-r last:border-r-0 transition-colors cursor-pointer ${
                     isPhraseStart ? 'border-l border-l-[#4e5764]' : ''
                   } ${
                     isCurrent
                       ? 'bg-[#2b2213] text-[#fbbf24] font-bold border-r-[#3a3529]'
-                      : 'text-[#87929e] border-r-[#232830]'
+                      : 'text-[#87929e] hover:bg-[#1e242c] hover:text-[#e2e8f0] border-r-[#232830]'
                   }`}
                 >
                   {barIdx + 1}
-                </div>
+                </button>
               );
             })}
           </div>

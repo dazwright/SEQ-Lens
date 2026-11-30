@@ -100,11 +100,45 @@ public:
     bool isParamRangeActive(RangeParamSlot slot) const noexcept;
     float getParamRangeEndNormalized(RangeParamSlot slot) const noexcept;
 
+    void setEditorOpen(bool open) noexcept
+    {
+        editorOpen.store(open, std::memory_order_relaxed);
+        if (open)
+            forceLookaheadPublish.store(true, std::memory_order_relaxed);
+    }
+
     void triggerClearLoopCapture() noexcept { clearLoopRequested.store(true, std::memory_order_relaxed); }
 
 private:
-    static double durationIndexToBeats(int idx) noexcept;
-    float sampleRangedParam(RangeParamSlot slot, const char* paramId) noexcept;
+    struct CachedParams
+    {
+        std::atomic<float>* sequencerEngine = nullptr;
+        std::atomic<float>* syncToDaw       = nullptr;
+        std::atomic<float>* durationDiv     = nullptr;
+        std::atomic<float>* rootNote        = nullptr;
+        std::atomic<float>* scaleType       = nullptr;
+        std::atomic<float>* accentMode      = nullptr;
+        std::atomic<float>* ratchetCount    = nullptr;
+        std::atomic<float>* mutationRate    = nullptr;
+        std::atomic<float>* loopFreeze      = nullptr;
+        std::atomic<float>* loopBars        = nullptr;
+        std::atomic<float>* logicMode       = nullptr;
+        std::atomic<float>* gateType        = nullptr;
+        std::atomic<float>* voicingMode     = nullptr;
+
+        std::array<std::atomic<float>*, 4> wallOn    {};
+        std::array<std::atomic<float>*, 4> wallOct   {};
+        std::array<std::atomic<float>*, 4> wallOrder {};
+
+        std::atomic<float>* chordFollowOn   = nullptr;
+        std::atomic<float>* chordGridBars   = nullptr;
+        std::atomic<float>* chordMatchMode  = nullptr;
+
+        std::array<juce::RangedAudioParameter*, static_cast<size_t>(RangeParamSlot::Count)> rangedParams {};
+        std::array<std::atomic<float>*, static_cast<size_t>(RangeParamSlot::Count)> rangedRawValues {};
+    };
+
+    float sampleRangedParam(RangeParamSlot slot) noexcept;
 
     void emitNoteEvent(juce::MidiBuffer& midiOut,
                        int sampleOffset,
@@ -113,21 +147,25 @@ private:
                        double durationBeats,
                        float gatePercent,
                        int ratchets,
-                       bool glide,
+                       bool enableGlide,
                        float glideAmt,
                        bool accent,
+                       bool isMonophonic,
                        double samplesPerBeat,
                        bool fromLoop = false);
 
     void scheduleNoteOff(int midiNote, int channel, int64_t offSample) noexcept;
     void flushScheduledEvents(juce::MidiBuffer& midiOut, int numSamples);
 
+    CachedParams params {};
     SequencerEngineBank engineBank;
     LoopCaptureBuffer loopBuffer;
     MidiVisualFifo visualFifo;
     LookaheadStateBuffer lookaheadBuffer;
     ChordTrackBuffer chordTrackBuffer;
+    ChordTrackSnapshot audioChordCache {};
     uint64_t lookaheadRevision = 0;
+    double lookaheadPublishAccumSec = 0.0;
 
     juce::Random rng { 0xDA2C029 };
 
@@ -136,6 +174,8 @@ private:
     double internalBeatPosition = 0.0;
     double stepAccumulatorBeats = 0.0;
     bool prevLoopToggle = false;
+    bool wasHostPlaying = false;
+    double lastHostPpqBeat = -1.0;
     int lastSustainedNote = -1;
 
     std::array<ScheduledMidiNoteOff, 64> pendingNoteOffs {};
@@ -146,6 +186,8 @@ private:
     std::atomic<bool> loopFrozenState { false };
     std::atomic<bool> clearLoopRequested { false };
     std::atomic<double> beatPositionAtomic { 0.0 };
+    std::atomic<bool> editorOpen { false };
+    std::atomic<bool> forceLookaheadPublish { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SEQLensAudioProcessor)
 };

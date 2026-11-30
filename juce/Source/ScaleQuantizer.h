@@ -4,6 +4,7 @@
 #include <array>
 #include <vector>
 #include <cmath>
+#include <cstdint>
 #include <algorithm>
 
 namespace dazcorp {
@@ -54,6 +55,32 @@ public:
         return kScales;
     }
 
+    static constexpr const char* kSharpNoteNames[12] = {
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+    };
+
+    static constexpr const char* kFlatNoteNames[12] = {
+        "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"
+    };
+
+    static constexpr const char* kDurationLabels[11] = {
+        "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars"
+    };
+
+    static constexpr double kDurationBeats[11] = {
+        0.0625,          // 1/64
+        0.125,           // 1/32
+        0.25,            // 1/16
+        1.0 / 6.0,       // 1/16T
+        0.5,             // 1/8
+        1.0 / 3.0,       // 1/8T
+        1.0,             // 1/4
+        2.0,             // 1/2
+        4.0,             // 1 Bar
+        8.0,             // 2 Bars
+        16.0             // 4 Bars
+    };
+
     static juce::StringArray getScaleNames()
     {
         juce::StringArray names;
@@ -64,7 +91,38 @@ public:
 
     static juce::StringArray getRootNames()
     {
-        return { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        juce::StringArray names;
+        for (const char* n : kSharpNoteNames)
+            names.add(n);
+        return names;
+    }
+
+    static juce::StringArray getDurationLabels()
+    {
+        juce::StringArray names;
+        for (const char* d : kDurationLabels)
+            names.add(d);
+        return names;
+    }
+
+    static double durationIndexToBeats(int idx) noexcept
+    {
+        return kDurationBeats[juce::jlimit(0, 10, idx)];
+    }
+
+    static const char* formatDurationLabel(double beats) noexcept
+    {
+        if (beats <= 0.08)  return kDurationLabels[0];
+        if (beats <= 0.14)  return kDurationLabels[1];
+        if (beats <= 0.20)  return kDurationLabels[3];
+        if (beats <= 0.30)  return kDurationLabels[2];
+        if (beats <= 0.40)  return kDurationLabels[5];
+        if (beats <= 0.65)  return kDurationLabels[4];
+        if (beats <= 1.25)  return kDurationLabels[6];
+        if (beats <= 2.50)  return kDurationLabels[7];
+        if (beats <= 5.00)  return kDurationLabels[8];
+        if (beats <= 10.0)  return kDurationLabels[9];
+        return kDurationLabels[10];
     }
 
     static int quantizeWithIntervals(float normalized01,
@@ -118,7 +176,7 @@ public:
                                   ScaleType scale,
                                   int baseOctave,
                                   int octaveSpan,
-                                  int notePoolLimit)
+                                  int notePoolLimit) noexcept
     {
         const auto& defs = getScales();
         const int scaleIdx = juce::jlimit(0, static_cast<int>(ScaleType::Count) - 1, static_cast<int>(scale));
@@ -129,11 +187,79 @@ public:
 
     static juce::String midiToNoteName(int midiNote)
     {
-        static const char* kNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         const int clamped = juce::jlimit(0, 127, midiNote);
         const int octave = (clamped / 12) - 1;
-        return juce::String(kNames[clamped % 12]) + juce::String(octave);
+        return juce::String(kSharpNoteNames[clamped % 12]) + juce::String(octave);
     }
 };
+
+/** Shared deterministic xorshift32 PRNG returning [0, 1). */
+inline float xorshift32NextFloat(uint32_t& state) noexcept
+{
+    uint32_t x = state;
+    x ^= x << 13u;
+    x ^= x >> 17u;
+    x ^= x << 5u;
+    state = (x == 0u) ? 0x5E01E45u : x;
+    return static_cast<float>(state & 0x00FFFFFFu) / 16777216.0f;
+}
+
+/** Shared effective gate computation used identically by audio engine and lookahead preview. */
+inline float computeEffectiveGatePct(float gatePercent, bool enableGlide, bool isMonophonic) noexcept
+{
+    const float rawGate = enableGlide ? std::max(108.0f, gatePercent) : gatePercent;
+    return (isMonophonic && !enableGlide) ? std::min(96.0f, rawGate) : rawGate;
+}
+
+struct NoteArticulationResult
+{
+    int velocity = 96;
+    int ratchets = 1;
+    bool glide = false;
+    float effectiveGatePct = 75.0f;
+};
+
+/**
+ * Shared velocity, ratchet, glide, and gate computation so audio MIDI output
+ * and GUI lookahead piano roll stay mathematically identical.
+ */
+template <typename RandFloatFn>
+inline NoteArticulationResult computeNoteArticulation(int baseVel,
+                                                      float velVar,
+                                                      bool accentBinary,
+                                                      bool accentHint,
+                                                      float velocityMod,
+                                                      int ratchetMax,
+                                                      float ratchetProb,
+                                                      int ratchetHint,
+                                                      bool glideHint,
+                                                      float glideAmt,
+                                                      float gatePct,
+                                                      bool isMonophonic,
+                                                      RandFloatFn&& nextRand01) noexcept
+{
+    NoteArticulationResult res {};
+    if (accentBinary)
+    {
+        res.velocity = accentHint ? juce::jlimit(1, 127, baseVel + 28)
+                                  : juce::jlimit(1, 127, static_cast<int>(baseVel * 0.68f));
+    }
+    else
+    {
+        const float randSpread = (nextRand01() * 2.0f - 1.0f) * velVar * 48.0f;
+        const float physBoost = velocityMod * 36.0f;
+        res.velocity = juce::jlimit(14, 127, static_cast<int>(std::round(static_cast<float>(baseVel) + randSpread + physBoost)));
+    }
+
+    res.ratchets = 1;
+    if (ratchetMax > 1 && nextRand01() < ratchetProb)
+        res.ratchets = ratchetMax;
+    else if (ratchetHint > 1 && ratchetMax > 1)
+        res.ratchets = std::min(ratchetMax, ratchetHint);
+
+    res.glide = glideHint || (glideAmt > 0.05f && nextRand01() < glideAmt);
+    res.effectiveGatePct = computeEffectiveGatePct(gatePct, res.glide, isMonophonic);
+    return res;
+}
 
 } // namespace dazcorp

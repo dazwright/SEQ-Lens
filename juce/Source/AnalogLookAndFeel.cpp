@@ -3,18 +3,6 @@
 
 namespace dazcorp {
 
-namespace {
-juce::Font makeMonoFont(float height, int styleFlags = juce::Font::plain)
-{
-    return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), height, styleFlags));
-}
-
-juce::Font makeSansFont(float height, int styleFlags = juce::Font::plain)
-{
-    return juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), height, styleFlags));
-}
-}
-
 AnalogLookAndFeel::AnalogLookAndFeel()
 {
     setColour(juce::ResizableWindow::backgroundColourId, juce::Colour(0xff141210));
