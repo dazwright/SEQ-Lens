@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { ControlTooltip, TooltipSpec } from './ControlTooltip';
 
 interface RotaryKnobProps {
   label: string;
@@ -19,6 +20,8 @@ interface RotaryKnobProps {
   /** Greys out and disables interaction when the control does not apply to the active sequencer/mode */
   disabled?: boolean;
   disabledReason?: string;
+  /** Context-aware hardware tooltip specification */
+  tooltip?: TooltipSpec;
 }
 
 const START_DEG = -135;
@@ -53,6 +56,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   sampledValue,
   disabled = false,
   disabledReason,
+  tooltip,
 }) => {
   const dragRef = useRef<{
     mode: 'value' | 'range';
@@ -221,19 +225,26 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   const rangeStartCap = hasRange ? polar(center, center, rangeArcR, loDeg) : null;
   const rangeEndCap = hasRange ? polar(center, center, rangeArcR, hiDeg) : null;
 
+  const resolvedTooltip: TooltipSpec = tooltip ?? {
+    title: disabled ? `${label} (Inactive)` : label,
+    body: disabled
+      ? disabledReason ?? 'Not used by this sequencer.'
+      : `Adjusts ${label.toLowerCase()}.`,
+    hint: disabled
+      ? undefined
+      : onRangeChange
+      ? 'Left-drag: set value · Right-drag: random range · Double-click: reset'
+      : 'Left-drag or scroll to adjust · Double-click to reset',
+    tone: disabled ? 'muted' : hasRange ? 'amber' : 'default',
+  };
+
   return (
-    <div
-      className={`flex flex-col items-center select-none gap-1 transition-opacity duration-150 ${
-        disabled ? 'opacity-35 grayscale' : ''
-      }`}
-      title={
-        disabled
-          ? disabledReason ?? 'Not used by this sequencer'
-          : onRangeChange
-          ? 'Left-drag: set value · Right-drag: set random range · Right-click: clear range'
-          : 'Left-drag or scroll to adjust · Double-click to reset'
-      }
-    >
+    <ControlTooltip tooltip={resolvedTooltip}>
+      <div
+        className={`flex flex-col items-center select-none gap-1 transition-opacity duration-150 ${
+          disabled ? 'opacity-35 grayscale' : ''
+        }`}
+      >
       <span
         className={`text-[10.5px] font-semibold tracking-[0.06em] whitespace-nowrap ${
           disabled ? 'text-[#5b6067]' : 'text-[#2a2c2f]'
@@ -377,6 +388,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
       >
         {displayText}
       </span>
-    </div>
+      </div>
+    </ControlTooltip>
   );
 };

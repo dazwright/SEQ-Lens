@@ -41,6 +41,7 @@ private:
     void setupCombo(LabeledCombo& target, const juce::String& paramId, const juce::String& title, const juce::StringArray& items);
     void setKnobEnabled(LabeledKnob& target, bool enabled);
     void updateControlAvailability();
+    void updateContextTooltips();
 
     SEQLensAudioProcessor& processorRef;
     AnalogLookAndFeel analogLnf;
@@ -84,6 +85,8 @@ private:
     juce::ToggleButton loopFreezeToggle { "FREEZE LOOP" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopFreezeAtt;
     juce::TextButton clearLoopButton { "CLEAR BUF" };
+
+    juce::TooltipWindow tooltipWindow { this, 420 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SEQLensAudioProcessorEditor)
 };

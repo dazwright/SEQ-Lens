@@ -160,40 +160,48 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
     switch (activeEngine)
     {
         case SequencerEngineType::ReneCartesian:
-            reneVx += (cx - reneX) * 2.4f;
-            reneVy += (cy - reneY) * 2.4f;
+            reneVx = juce::jlimit(-2.6f, 2.6f, reneVx + (cx - reneX) * 2.0f);
+            reneVy = juce::jlimit(-2.6f, 2.6f, reneVy + (cy - reneY) * 2.0f);
             break;
 
         case SequencerEngineType::MarblesGravity:
             bodies[0].x = cx;
-            bodies[0].y = 0.08f;
-            bodies[0].vx = (cx - 0.5f) * 1.4f;
+            bodies[0].y = juce::jmin(0.45f, cy);
+            bodies[0].vx = juce::jlimit(-1.2f, 1.2f, (cx - 0.5f) * 1.4f);
             bodies[0].vy = 0.2f;
             bodies[0].energy = 1.0f;
             break;
 
         case SequencerEngineType::TuringOrbit:
-            turingOmega += (cx - 0.5f) * 6.0f;
-            turingReg ^= static_cast<uint16_t>(1u << static_cast<unsigned>(cy * 15.0f));
+        {
+            turingOmega = juce::jlimit(-10.0f, 10.0f, turingOmega + (cx - 0.5f) * 5.0f);
+            float a = std::atan2(cy - 0.5f, cx - 0.5f) - turingAngle;
+            a = std::fmod(std::fmod(a, kTwoPi) + kTwoPi, kTwoPi);
+            const unsigned bitIdx = static_cast<unsigned>(a / kTwoPi * 16.0f) & 15u;
+            turingReg ^= static_cast<uint16_t>(1u << bitIdx);
             break;
+        }
 
         case SequencerEngineType::RozetaPendulum:
-            omega1 += (cx - 0.5f) * 4.5f;
-            omega2 += (cy - 0.5f) * 5.2f;
+            omega1 = juce::jlimit(-9.0f, 9.0f, omega1 + (cx - 0.5f) * 4.0f);
+            omega2 = juce::jlimit(-10.5f, 10.5f, omega2 + (cy - 0.5f) * 4.6f);
             break;
 
         case SequencerEngineType::WotjaDrift:
             for (int i = 0; i < 8; ++i)
             {
-                bodies[static_cast<size_t>(i)].vx += (cx - bodies[static_cast<size_t>(i)].x) * 1.3f;
-                bodies[static_cast<size_t>(i)].vy += (cy - bodies[static_cast<size_t>(i)].y) * 1.3f;
+                auto& b = bodies[static_cast<size_t>(i)];
+                b.vx = juce::jlimit(-2.2f, 2.2f, b.vx + (cx - b.x) * 1.2f);
+                b.vy = juce::jlimit(-2.2f, 2.2f, b.vy + (cy - b.y) * 1.2f);
             }
             break;
 
         case SequencerEngineType::SQ64Kinetic:
         {
-            const int lane = juce::jlimit(0, 3, static_cast<int>(cy * 4.0f));
-            sqVel[static_cast<size_t>(lane)] = -sqVel[static_cast<size_t>(lane)] * 1.25f;
+            const size_t lane = static_cast<size_t>(juce::jlimit(0, 3, static_cast<int>(cy * 4.0f)));
+            const float sign = sqVel[lane] >= 0.0f ? -1.0f : 1.0f;
+            const float mag = juce::jlimit(0.48f, 1.35f, std::abs(sqVel[lane]) * 1.12f);
+            sqVel[lane] = sign * mag;
             break;
         }
 
@@ -201,13 +209,14 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
         {
             const int col = juce::jlimit(0, 3, static_cast<int>(cx * 4.0f));
             const int row = juce::jlimit(0, 3, static_cast<int>(cy * 4.0f));
-            waveVel[static_cast<size_t>(row * 4 + col)] += 2.2f;
+            const size_t idx = static_cast<size_t>(row * 4 + col);
+            waveVel[idx] = juce::jlimit(-6.5f, 6.5f, waveVel[idx] + 2.2f);
             break;
         }
 
         case SequencerEngineType::HapaxVector:
-            hapaxPhaseA += cx * kPi;
-            hapaxPhaseB += cy * kPi;
+            hapaxPhaseA = std::fmod(hapaxPhaseA + (cx - 0.5f) * kPi * 0.65f + kTwoPi, kTwoPi);
+            hapaxPhaseB = std::fmod(hapaxPhaseB + (cy - 0.5f) * kPi * 0.65f + kTwoPi, kTwoPi);
             break;
 
         case SequencerEngineType::T1Euclidean:
@@ -216,9 +225,25 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             break;
 
         case SequencerEngineType::StochasMarkov:
-            markovTarget = juce::jlimit(0, 7, static_cast<int>(cx * 8.0f));
+        {
+            int bestNode = 0;
+            float bestDist = 10.0f;
+            for (int i = 0; i < 8; ++i)
+            {
+                const float a = static_cast<float>(i) * (kTwoPi / 8.0f) - kPi * 0.5f;
+                const float nx = 0.5f + std::cos(a) * 0.34f;
+                const float ny = 0.5f + std::sin(a) * 0.34f;
+                const float d = std::hypot(cx - nx, cy - ny);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestNode = i;
+                }
+            }
+            markovTarget = bestNode;
             markovLerp = 0.0f;
             break;
+        }
 
         case SequencerEngineType::RicochetChamber:
             for (size_t i = 0; i < ricochetBalls.size(); ++i)

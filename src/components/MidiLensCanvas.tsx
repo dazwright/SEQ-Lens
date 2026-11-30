@@ -1,8 +1,56 @@
 import React, { useEffect, useRef } from 'react';
 import { PhysicsStateSnapshot } from '../engine/physicsSequencers';
-import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, WallId } from '../engine/types';
+import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, SequencerId, WallId } from '../engine/types';
 import { midiToNoteName, quantizeNormalizedPitch } from '../engine/scales';
 import { VuMeter } from './VuMeter';
+import { ControlTooltip } from './ControlTooltip';
+
+const STAGE_INTERACTION_HINTS: Record<SequencerId, { short: string; detail: string }> = {
+  'rene-cartesian': {
+    short: 'Click or drag to steer cursor',
+    detail: 'Nudges the magnetic cursor toward your pointer to redirect its path across the 4x4 pitch grid.',
+  },
+  'marbles-gravity': {
+    short: 'Click to drop marble',
+    detail: 'Releases a marble from the clicked horizontal position so it tumbles through different pegs and pitch bins.',
+  },
+  'turing-orbit': {
+    short: 'Click to flip bit & spin rotor',
+    detail: 'Flips the nearest bit on the 16-bit shift register ring and gives the flywheel a spin boost.',
+  },
+  'rozeta-pendulum': {
+    short: 'Click or drag to push pendulum',
+    detail: 'Applies a directional push to both pendulum arms to alter their swing energy and crossing rhythm.',
+  },
+  'wotja-drift': {
+    short: 'Click or drag to attract flock',
+    detail: 'Pulls all drifting harmonic particles toward your pointer to bend their orbits.',
+  },
+  'sq64-kinetic': {
+    short: 'Click a rail to reverse runner',
+    detail: 'Flips the direction of the runner on whichever of the 4 horizontal rails you click.',
+  },
+  'play-chance-grid': {
+    short: 'Click or drag to create ripples',
+    detail: 'Plucks the clicked membrane cell, sending elastic pitch waves outward across neighboring cells.',
+  },
+  'hapax-vector': {
+    short: 'Click or drag to shift phase',
+    detail: 'Offsets the dual Lissajous oscillator phases to morph the ribbon shape and melodic contour.',
+  },
+  't1-euclidean': {
+    short: 'Click or drag to reshape pulses',
+    detail: 'Horizontal position changes Ring 1 pulse count and vertical position changes Ring 2 pulse count.',
+  },
+  'stochas-markov': {
+    short: 'Click a node to steer path',
+    detail: 'Immediately redirects the glowing traveler toward whichever of the 8 web nodes you click.',
+  },
+  'ricochet-chamber': {
+    short: 'Click wall keys to toggle · Drag center',
+    detail: 'Click any perimeter key to mute or enable that note; click or drag inside the chamber to push the bouncing balls.',
+  },
+};
 
 interface MidiLensCanvasProps {
   params: SeqLensParams;
@@ -12,7 +60,7 @@ interface MidiLensCanvasProps {
   vuLevel: number;
   lastEvent: MidiNoteEvent | null;
   isPlaying: boolean;
-  onCanvasImpulse: (normX: number, normY: number) => void;
+  onCanvasImpulse: (normX: number, normY: number, isClick: boolean) => void;
   onToggleWallKey: (wall: WallId, keyIdx: number) => void;
 }
 
@@ -87,19 +135,20 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
       }
     }
 
-    onCanvasImpulse(nx, ny);
+    onCanvasImpulse(nx, ny, isDown);
   };
 
   const pitchLevel = lastEvent
     ? Math.max(0, Math.min(1, (lastEvent.midiNote - 24) / 72))
     : 0.25;
+  const stageHint = STAGE_INTERACTION_HINTS[params.engine];
 
   return (
     <div className="crt-bezel rounded-[6px] p-3 border border-[#4a4f57]">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
         {/* Left: Interactive Physics Motion Stage */}
         <div className="lg:col-span-6 flex flex-col bg-[#08100d] rounded-[4px] border border-[#243931] overflow-hidden relative">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#1b2e26] bg-[#0a1410]">
+          <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#1b2e26] bg-[#0a1410] gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-mono-tech text-[11px] font-semibold text-[#f3b64c] truncate">
                 {engineMeta.name}
@@ -108,11 +157,17 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
                 {engineMeta.physicsModel}
               </span>
             </div>
-            <span className="font-mono-tech text-[10px] text-[#8dc2ac] whitespace-nowrap shrink-0">
-              {params.engine === 'ricochet-chamber'
-                ? 'Click wall keys to toggle · Drag center'
-                : 'Click or drag to perturb'}
-            </span>
+            <ControlTooltip
+              tooltip={{
+                title: `Stage Interaction · ${engineMeta.name}`,
+                body: stageHint.detail,
+              }}
+              className="shrink-0"
+            >
+              <span className="font-mono-tech text-[10px] text-[#8dc2ac] whitespace-nowrap cursor-help">
+                {stageHint.short}
+              </span>
+            </ControlTooltip>
           </div>
 
           <canvas

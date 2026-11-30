@@ -26,6 +26,13 @@ import { RotaryKnob } from './components/RotaryKnob';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { MidiLensCanvas } from './components/MidiLensCanvas';
 import { CodeExportModal } from './components/CodeExportModal';
+import { ControlTooltip } from './components/ControlTooltip';
+import {
+  getDialTooltip,
+  getSequencerTooltip,
+  getSwitchAndSelectorTooltips,
+  getWallControlTooltips,
+} from './engine/tooltips';
 
 export default function App() {
   const [params, setParams] = useState<SeqLensParams>(DEFAULT_PARAMS);
@@ -197,12 +204,14 @@ export default function App() {
     (horizonSec: number) => engineRef.current!.getUpcomingEvents(horizonSec, paramsRef.current),
     []
   );
-  const handleCanvasImpulse = useCallback((nx: number, ny: number) => {
-    engineRef.current?.injectImpulse(paramsRef.current.engine, nx, ny);
+  const handleCanvasImpulse = useCallback((nx: number, ny: number, isClick: boolean) => {
+    engineRef.current?.injectImpulse(paramsRef.current.engine, nx, ny, isClick);
   }, []);
 
   const activeRangeCount = Object.keys(params.paramRanges).length;
   const disabledControls = getDisabledControls(params.engine, params.syncToDaw);
+  const ctrlTooltips = getSwitchAndSelectorTooltips(params);
+  const sequencerTooltip = getSequencerTooltip(params);
 
   return (
     <div className="min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3">
@@ -283,31 +292,42 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
-              <label className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold tracking-[0.05em] text-[#2b2e32] whitespace-nowrap">
-                  Sequencer
-                </span>
-                <select
-                  value={params.engine}
-                  onChange={(e) => updateParam('engine', e.target.value as SequencerId)}
-                  className="bg-[#17191c] text-[#f3be59] font-mono-tech text-xs font-medium px-3 py-2 rounded-[3px] border border-[#565c64] shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] focus-visible:outline-2 focus-visible:outline-amber-600 min-w-[215px] cursor-pointer"
-                >
-                  {SEQUENCER_LIST.map((seq) => (
-                    <option key={seq.id} value={seq.id} className="bg-[#1a1c1f] text-[#eceff3]">
-                      {seq.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ControlTooltip tooltip={sequencerTooltip}>
+                <label className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold tracking-[0.05em] text-[#2b2e32] whitespace-nowrap">
+                    Sequencer
+                  </span>
+                  <select
+                    value={params.engine}
+                    onChange={(e) => updateParam('engine', e.target.value as SequencerId)}
+                    className="bg-[#17191c] text-[#f3be59] font-mono-tech text-xs font-medium px-3 py-2 rounded-[3px] border border-[#565c64] shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] focus-visible:outline-2 focus-visible:outline-amber-600 min-w-[215px] cursor-pointer"
+                  >
+                    {SEQUENCER_LIST.map((seq) => (
+                      <option key={seq.id} value={seq.id} className="bg-[#1a1c1f] text-[#eceff3]">
+                        {seq.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </ControlTooltip>
 
               {activeRangeCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => updateParam('paramRanges', {})}
-                  className="px-2.5 py-2 rounded-[3px] bg-[#c0c4ca] hover:bg-[#d0d4da] border border-[#767c84] font-mono-tech text-[10.5px] font-semibold text-[#6c2b06] transition-colors whitespace-nowrap cursor-pointer"
+                <ControlTooltip
+                  tooltip={{
+                    title: 'Clear All Parameter Ranges',
+                    body: 'Removes every active right-click randomization bar and returns all dials to fixed single values.',
+                    context: `${activeRangeCount} active random ${activeRangeCount === 1 ? 'range' : 'ranges'}.`,
+                    tone: 'amber',
+                  }}
                 >
-                  Clear {activeRangeCount} {activeRangeCount === 1 ? 'Range' : 'Ranges'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => updateParam('paramRanges', {})}
+                    className="px-2.5 py-2 rounded-[3px] bg-[#c0c4ca] hover:bg-[#d0d4da] border border-[#767c84] font-mono-tech text-[10.5px] font-semibold text-[#6c2b06] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Clear {activeRangeCount} {activeRangeCount === 1 ? 'Range' : 'Ranges'}
+                  </button>
+                </ControlTooltip>
               )}
             </div>
           </header>
@@ -350,6 +370,7 @@ export default function App() {
                   const activeCount = cfg.activeKeys
                     .slice(0, Math.round(params.noteCount))
                     .filter(Boolean).length;
+                  const wallTips = getWallControlTooltips(wall.id, params);
 
                   return (
                     <div
@@ -370,58 +391,64 @@ export default function App() {
                             {activeCount}/{Math.round(params.noteCount)}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => updateWallKeyboard(wall.id, { enabled: !cfg.enabled })}
-                          className={`shrink-0 px-2 py-0.5 rounded-[2px] font-mono-tech text-[10px] font-semibold border cursor-pointer transition-colors ${
-                            cfg.enabled
-                              ? 'bg-[#1a1c1f] text-[#f3b64c] border-[#3d424a]'
-                              : 'bg-[#a6acb4] text-[#35393f] border-[#7c828a]'
-                          }`}
-                        >
-                          {cfg.enabled ? 'ON' : 'MUTE'}
-                        </button>
+                        <ControlTooltip tooltip={wallTips.toggle} className="shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => updateWallKeyboard(wall.id, { enabled: !cfg.enabled })}
+                            className={`px-2 py-0.5 rounded-[2px] font-mono-tech text-[10px] font-semibold border cursor-pointer transition-colors ${
+                              cfg.enabled
+                                ? 'bg-[#1a1c1f] text-[#f3b64c] border-[#3d424a]'
+                                : 'bg-[#a6acb4] text-[#35393f] border-[#7c828a]'
+                            }`}
+                          >
+                            {cfg.enabled ? 'ON' : 'MUTE'}
+                          </button>
+                        </ControlTooltip>
                       </div>
 
                       {/* Row 2: Octave & Key Mapping Selectors */}
                       <div className="grid grid-cols-2 gap-2 min-w-0">
-                        <label className="flex flex-col gap-0.5 min-w-0">
-                          <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
-                            Octave
-                          </span>
-                          <select
-                            value={cfg.octaveOffset}
-                            disabled={!cfg.enabled}
-                            onChange={(e) =>
-                              updateWallKeyboard(wall.id, { octaveOffset: Number(e.target.value) })
-                            }
-                            className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
-                          >
-                            {[-2, -1, 0, 1, 2].map((oct) => (
-                              <option key={oct} value={oct}>
-                                {oct > 0 ? `+${oct} Oct` : oct === 0 ? '0 Oct' : `${oct} Oct`}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        <ControlTooltip tooltip={wallTips.octave} className="w-full min-w-0">
+                          <label className="flex flex-col gap-0.5 w-full min-w-0">
+                            <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
+                              Octave
+                            </span>
+                            <select
+                              value={cfg.octaveOffset}
+                              disabled={!cfg.enabled}
+                              onChange={(e) =>
+                                updateWallKeyboard(wall.id, { octaveOffset: Number(e.target.value) })
+                              }
+                              className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
+                            >
+                              {[-2, -1, 0, 1, 2].map((oct) => (
+                                <option key={oct} value={oct}>
+                                  {oct > 0 ? `+${oct} Oct` : oct === 0 ? '0 Oct' : `${oct} Oct`}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </ControlTooltip>
 
-                        <label className="flex flex-col gap-0.5 min-w-0">
-                          <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
-                            Key Order
-                          </span>
-                          <select
-                            value={cfg.order}
-                            disabled={!cfg.enabled}
-                            onChange={(e) =>
-                              updateWallKeyboard(wall.id, { order: e.target.value as WallOrder })
-                            }
-                            className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
-                          >
-                            <option value="asc">Low → Hi</option>
-                            <option value="desc">Hi → Low</option>
-                            <option value="center">Center</option>
-                          </select>
-                        </label>
+                        <ControlTooltip tooltip={wallTips.order} className="w-full min-w-0">
+                          <label className="flex flex-col gap-0.5 w-full min-w-0">
+                            <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
+                              Key Order
+                            </span>
+                            <select
+                              value={cfg.order}
+                              disabled={!cfg.enabled}
+                              onChange={(e) =>
+                                updateWallKeyboard(wall.id, { order: e.target.value as WallOrder })
+                              }
+                              className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
+                            >
+                              <option value="asc">Low → Hi</option>
+                              <option value="desc">Hi → Low</option>
+                              <option value="center">Center</option>
+                            </select>
+                          </label>
+                        </ControlTooltip>
                       </div>
 
                       {/* Row 3: Quick Key Mask Presets */}
@@ -430,28 +457,32 @@ export default function App() {
                           Keys
                         </span>
                         <div className="grid grid-cols-2 gap-1.5 flex-1 max-w-[140px]">
-                          <button
-                            type="button"
-                            disabled={!cfg.enabled}
-                            onClick={() =>
-                              updateWallKeyboard(wall.id, { activeKeys: new Array(16).fill(true) })
-                            }
-                            className="px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
-                          >
-                            All
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!cfg.enabled}
-                            onClick={() =>
-                              updateWallKeyboard(wall.id, {
-                                activeKeys: Array.from({ length: 16 }, (_, i) => i % 2 === 0),
-                              })
-                            }
-                            className="px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
-                          >
-                            Triad
-                          </button>
+                          <ControlTooltip tooltip={wallTips.allKeys} className="w-full">
+                            <button
+                              type="button"
+                              disabled={!cfg.enabled}
+                              onClick={() =>
+                                updateWallKeyboard(wall.id, { activeKeys: new Array(16).fill(true) })
+                              }
+                              className="w-full px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
+                            >
+                              All
+                            </button>
+                          </ControlTooltip>
+                          <ControlTooltip tooltip={wallTips.triadKeys} className="w-full">
+                            <button
+                              type="button"
+                              disabled={!cfg.enabled}
+                              onClick={() =>
+                                updateWallKeyboard(wall.id, {
+                                  activeKeys: Array.from({ length: 16 }, (_, i) => i % 2 === 0),
+                                })
+                              }
+                              className="w-full px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
+                            >
+                              Triad
+                            </button>
+                          </ControlTooltip>
                         </div>
                       </div>
                     </div>
@@ -475,50 +506,56 @@ export default function App() {
 
               {/* Inline Scale, Root & Duration Selectors */}
               <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#31353a]">Duration</span>
-                  <select
-                    value={params.duration}
-                    onChange={(e) => updateParam('duration', e.target.value as DurationKey)}
-                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
-                  >
-                    {DURATION_OPTIONS.map((d) => (
-                      <option key={d.key} value={d.key}>
-                        {d.key}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ControlTooltip tooltip={ctrlTooltips.duration}>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#31353a]">Duration</span>
+                    <select
+                      value={params.duration}
+                      onChange={(e) => updateParam('duration', e.target.value as DurationKey)}
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                    >
+                      {DURATION_OPTIONS.map((d) => (
+                        <option key={d.key} value={d.key}>
+                          {d.key}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </ControlTooltip>
 
-                <label className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#31353a]">Root</span>
-                  <select
-                    value={params.rootNote}
-                    onChange={(e) => updateParam('rootNote', Number(e.target.value))}
-                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
-                  >
-                    {ROOT_NAMES.map((r, idx) => (
-                      <option key={r} value={idx}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ControlTooltip tooltip={ctrlTooltips.root}>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#31353a]">Root</span>
+                    <select
+                      value={params.rootNote}
+                      onChange={(e) => updateParam('rootNote', Number(e.target.value))}
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                    >
+                      {ROOT_NAMES.map((r, idx) => (
+                        <option key={r} value={idx}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </ControlTooltip>
 
-                <label className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#31353a]">Scale</span>
-                  <select
-                    value={params.scale}
-                    onChange={(e) => updateParam('scale', e.target.value as ScaleId)}
-                    className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
-                  >
-                    {SCALES.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <ControlTooltip tooltip={ctrlTooltips.scale}>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#31353a]">Scale</span>
+                    <select
+                      value={params.scale}
+                      onChange={(e) => updateParam('scale', e.target.value as ScaleId)}
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                    >
+                      {SCALES.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </ControlTooltip>
               </div>
             </div>
 
@@ -529,6 +566,7 @@ export default function App() {
                 onLabel="SYNC"
                 offLabel="FREE"
                 onChange={(v) => updateParam('syncToDaw', v)}
+                tooltip={ctrlTooltips.dawSync}
               />
               <RotaryKnob
                 label="Tempo"
@@ -544,6 +582,7 @@ export default function App() {
                 sampledValue={sampledValues.bpm}
                 onChange={(v) => updateParam('bpm', v)}
                 onRangeChange={(end) => updateRange('bpm', end)}
+                tooltip={getDialTooltip('bpm', params, disabledControls.bpm)}
               />
               <RotaryKnob
                 label="Speed"
@@ -559,6 +598,7 @@ export default function App() {
                 sampledValue={sampledValues.speedMult}
                 onChange={(v) => updateParam('speedMult', v)}
                 onRangeChange={(end) => updateRange('speedMult', end)}
+                tooltip={getDialTooltip('speedMult', params, disabledControls.speedMult)}
               />
               <RotaryKnob
                 label="Notes"
@@ -573,6 +613,7 @@ export default function App() {
                 sampledValue={sampledValues.noteCount}
                 onChange={(v) => updateParam('noteCount', v)}
                 onRangeChange={(end) => updateRange('noteCount', end)}
+                tooltip={getDialTooltip('noteCount', params, disabledControls.noteCount)}
               />
               <RotaryKnob
                 label="Base Oct"
@@ -588,6 +629,7 @@ export default function App() {
                 sampledValue={sampledValues.baseOctave}
                 onChange={(v) => updateParam('baseOctave', v)}
                 onRangeChange={(end) => updateRange('baseOctave', end)}
+                tooltip={getDialTooltip('baseOctave', params, disabledControls.baseOctave)}
               />
               <RotaryKnob
                 label="Oct Range"
@@ -603,6 +645,7 @@ export default function App() {
                 sampledValue={sampledValues.octaveRange}
                 onChange={(v) => updateParam('octaveRange', v)}
                 onRangeChange={(end) => updateRange('octaveRange', end)}
+                tooltip={getDialTooltip('octaveRange', params, disabledControls.octaveRange)}
               />
               <RotaryKnob
                 label="Gravity"
@@ -618,6 +661,7 @@ export default function App() {
                 sampledValue={sampledValues.gravity}
                 onChange={(v) => updateParam('gravity', v)}
                 onRangeChange={(end) => updateRange('gravity', end)}
+                tooltip={getDialTooltip('gravity', params, disabledControls.gravity)}
               />
               <RotaryKnob
                 label="Damping"
@@ -633,6 +677,7 @@ export default function App() {
                 sampledValue={sampledValues.friction}
                 onChange={(v) => updateParam('friction', v)}
                 onRangeChange={(end) => updateRange('friction', end)}
+                tooltip={getDialTooltip('friction', params, disabledControls.friction)}
               />
               <RotaryKnob
                 label="Chaos"
@@ -648,6 +693,7 @@ export default function App() {
                 sampledValue={sampledValues.chaos}
                 onChange={(v) => updateParam('chaos', v)}
                 onRangeChange={(end) => updateRange('chaos', end)}
+                tooltip={getDialTooltip('chaos', params, disabledControls.chaos)}
               />
             </div>
           </section>
@@ -678,6 +724,7 @@ export default function App() {
                   sampledValue={sampledValues.gateLengthPct}
                   onChange={(v) => updateParam('gateLengthPct', v)}
                   onRangeChange={(end) => updateRange('gateLengthPct', end)}
+                  tooltip={getDialTooltip('gateLengthPct', params)}
                 />
                 <RotaryKnob
                   label="Velocity"
@@ -690,6 +737,7 @@ export default function App() {
                   sampledValue={sampledValues.velocityBase}
                   onChange={(v) => updateParam('velocityBase', v)}
                   onRangeChange={(end) => updateRange('velocityBase', end)}
+                  tooltip={getDialTooltip('velocityBase', params)}
                 />
                 <RotaryKnob
                   label="Vel Variety"
@@ -703,6 +751,7 @@ export default function App() {
                   sampledValue={sampledValues.velocityVariety}
                   onChange={(v) => updateParam('velocityVariety', v)}
                   onRangeChange={(end) => updateRange('velocityVariety', end)}
+                  tooltip={getDialTooltip('velocityVariety', params)}
                 />
                 <RotaryKnob
                   label="Ratchet Prob"
@@ -716,6 +765,7 @@ export default function App() {
                   sampledValue={sampledValues.ratchetProb}
                   onChange={(v) => updateParam('ratchetProb', v)}
                   onRangeChange={(end) => updateRange('ratchetProb', end)}
+                  tooltip={getDialTooltip('ratchetProb', params)}
                 />
                 <RotaryKnob
                   label="Glide / Slide"
@@ -729,32 +779,35 @@ export default function App() {
                   sampledValue={sampledValues.glideAmount}
                   onChange={(v) => updateParam('glideAmount', v)}
                   onRangeChange={(end) => updateRange('glideAmount', end)}
+                  tooltip={getDialTooltip('glideAmount', params)}
                 />
               </div>
 
               <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-3">
                 {/* Ratchet Multiplier Selector */}
-                <div className="flex items-center gap-2">
-                  <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
-                    Ratchets
-                  </span>
-                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
-                    {([1, 2, 3, 4] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => updateParam('ratchetCount', r)}
-                        className={`px-2.5 py-1 text-[11px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
-                          params.ratchetCount === r
-                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
-                            : 'text-[#282b30] hover:bg-[#b8bec5]'
-                        }`}
-                      >
-                        {r}x
-                      </button>
-                    ))}
+                <ControlTooltip tooltip={ctrlTooltips.ratchets}>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
+                      Ratchets
+                    </span>
+                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                      {([1, 2, 3, 4] as const).map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => updateParam('ratchetCount', r)}
+                          className={`px-2.5 py-1 text-[11px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                            params.ratchetCount === r
+                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                              : 'text-[#282b30] hover:bg-[#b8bec5]'
+                          }`}
+                        >
+                          {r}x
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </ControlTooltip>
 
                 {/* Binary Accent Toggle */}
                 <ToggleSwitch
@@ -763,6 +816,7 @@ export default function App() {
                   onLabel="BINARY"
                   offLabel="HUMAN"
                   onChange={(v) => updateParam('accentMode', v)}
+                  tooltip={ctrlTooltips.accentMode}
                 />
               </div>
             </section>
@@ -788,31 +842,34 @@ export default function App() {
                   defaultValue={0.18}
                   formatValue={(v) => `${Math.round(v * 100)}%`}
                   onChange={(v) => updateParam('mutationRate', v)}
+                  tooltip={getDialTooltip('mutationRate', params)}
                 />
 
                 {/* Loop Capture Freeze Controls */}
                 <div className="flex flex-col gap-2 flex-1 min-w-[205px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
-                      Looper Window
-                    </span>
-                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
-                      {([1, 2, 4, 8] as const).map((bars) => (
-                        <button
-                          key={bars}
-                          type="button"
-                          onClick={() => updateParam('loopBars', bars)}
-                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
-                            params.loopBars === bars
-                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
-                              : 'text-[#282b30] hover:bg-[#b8bec5]'
-                          }`}
-                        >
-                          {bars}B
-                        </button>
-                      ))}
+                  <ControlTooltip tooltip={ctrlTooltips.looperWindow} className="w-full">
+                    <div className="flex items-center justify-between gap-2 w-full">
+                      <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
+                        Looper Window
+                      </span>
+                      <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                        {([1, 2, 4, 8] as const).map((bars) => (
+                          <button
+                            key={bars}
+                            type="button"
+                            onClick={() => updateParam('loopBars', bars)}
+                            className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                              params.loopBars === bars
+                                ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                                : 'text-[#282b30] hover:bg-[#b8bec5]'
+                            }`}
+                          >
+                            {bars}B
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  </ControlTooltip>
 
                   {/* Loop Buffer Progress Bar */}
                   <div className="h-2 w-full rounded-[2px] bg-[#1b1e22] border border-[#5f656d] overflow-hidden">
@@ -825,24 +882,28 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateParam('loopFrozen', !params.loopFrozen)}
-                      className={`flex-1 py-1.5 px-3 rounded-[3px] text-[11px] font-mono-tech font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
-                        params.loopFrozen
-                          ? 'bg-[#1d4ed8] text-white border-[#1e3a8a]'
-                          : 'bg-[#cfd3d9] hover:bg-[#dde0e5] text-[#1d2024] border-[#737981]'
-                      }`}
-                    >
-                      {params.loopFrozen ? 'Unfreeze Loop' : 'Freeze Capture'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearLoopBuffer}
-                      className="py-1.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech font-semibold bg-[#c2c6cc] hover:bg-[#d1d5db] text-[#282b30] border border-[#787e86] transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      Clear
-                    </button>
+                    <ControlTooltip tooltip={ctrlTooltips.freezeCapture} className="flex-1">
+                      <button
+                        type="button"
+                        onClick={() => updateParam('loopFrozen', !params.loopFrozen)}
+                        className={`w-full py-1.5 px-3 rounded-[3px] text-[11px] font-mono-tech font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                          params.loopFrozen
+                            ? 'bg-[#1d4ed8] text-white border-[#1e3a8a]'
+                            : 'bg-[#cfd3d9] hover:bg-[#dde0e5] text-[#1d2024] border-[#737981]'
+                        }`}
+                      >
+                        {params.loopFrozen ? 'Unfreeze Loop' : 'Freeze Capture'}
+                      </button>
+                    </ControlTooltip>
+                    <ControlTooltip tooltip={ctrlTooltips.clearBuffer}>
+                      <button
+                        type="button"
+                        onClick={handleClearLoopBuffer}
+                        className="py-1.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech font-semibold bg-[#c2c6cc] hover:bg-[#d1d5db] text-[#282b30] border border-[#787e86] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </ControlTooltip>
                   </div>
                 </div>
 
@@ -857,75 +918,82 @@ export default function App() {
                   size="sm"
                   formatValue={(v) => `${Math.round(v * 100)}%`}
                   onChange={(v) => updateParam('masterVolume', v)}
+                  tooltip={getDialTooltip('masterVolume', params)}
                 />
               </div>
 
               {/* Boolean Logic Gates + Gate Types + Poly/Mono Voicing */}
               <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Logic</span>
-                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
-                    {(['OFF', 'AND', 'OR', 'XOR'] as LogicGateMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => updateParam('logicMode', mode)}
-                        className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
-                          params.logicMode === mode
-                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
-                            : 'text-[#282b30] hover:bg-[#b8bec5]'
-                        }`}
-                      >
-                        {mode}
-                      </button>
-                    ))}
+                <ControlTooltip tooltip={ctrlTooltips.logicMode}>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Logic</span>
+                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                      {(['OFF', 'AND', 'OR', 'XOR'] as LogicGateMode[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => updateParam('logicMode', mode)}
+                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                            params.logicMode === mode
+                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                              : 'text-[#282b30] hover:bg-[#b8bec5]'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </ControlTooltip>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Gate Type</span>
-                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
-                    {(['Single', 'Multiple', 'Hold'] as GateTriggerType[]).map((gt) => (
-                      <button
-                        key={gt}
-                        type="button"
-                        onClick={() => updateParam('gateType', gt)}
-                        className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
-                          params.gateType === gt
-                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
-                            : 'text-[#282b30] hover:bg-[#b8bec5]'
-                        }`}
-                      >
-                        {gt}
-                      </button>
-                    ))}
+                <ControlTooltip tooltip={ctrlTooltips.gateType}>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Gate Type</span>
+                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                      {(['Single', 'Multiple', 'Hold'] as GateTriggerType[]).map((gt) => (
+                        <button
+                          key={gt}
+                          type="button"
+                          onClick={() => updateParam('gateType', gt)}
+                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                            params.gateType === gt
+                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                              : 'text-[#282b30] hover:bg-[#b8bec5]'
+                          }`}
+                        >
+                          {gt}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </ControlTooltip>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Voicing</span>
-                  <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
-                    {(
-                      [
-                        { id: 'polyphonic', label: 'Poly' },
-                        { id: 'monophonic', label: 'Mono' },
-                      ] as { id: VoicingMode; label: string }[]
-                    ).map((vm) => (
-                      <button
-                        key={vm.id}
-                        type="button"
-                        onClick={() => updateParam('voicingMode', vm.id)}
-                        className={`px-2.5 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
-                          params.voicingMode === vm.id
-                            ? 'bg-[#1a1c1f] text-[#f3b64c]'
-                            : 'text-[#282b30] hover:bg-[#b8bec5]'
-                        }`}
-                      >
-                        {vm.label}
-                      </button>
-                    ))}
+                <ControlTooltip tooltip={ctrlTooltips.voicingMode}>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Voicing</span>
+                    <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
+                      {(
+                        [
+                          { id: 'polyphonic', label: 'Poly' },
+                          { id: 'monophonic', label: 'Mono' },
+                        ] as { id: VoicingMode; label: string }[]
+                      ).map((vm) => (
+                        <button
+                          key={vm.id}
+                          type="button"
+                          onClick={() => updateParam('voicingMode', vm.id)}
+                          className={`px-2.5 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                            params.voicingMode === vm.id
+                              ? 'bg-[#1a1c1f] text-[#f3b64c]'
+                              : 'text-[#282b30] hover:bg-[#b8bec5]'
+                          }`}
+                        >
+                          {vm.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </ControlTooltip>
               </div>
             </section>
           </div>

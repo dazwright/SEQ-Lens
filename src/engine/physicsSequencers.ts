@@ -332,78 +332,125 @@ export class PhysicsSequencerEngine {
     }
   }
 
-  public injectImpulse(engine: SeqLensParams['engine'], normX: number, normY: number): void {
+  public injectImpulse(
+    engine: SeqLensParams['engine'],
+    normX: number,
+    normY: number,
+    isClick = true
+  ): void {
     const cx = Math.max(0.05, Math.min(0.95, normX));
     const cy = Math.max(0.05, Math.min(0.95, normY));
-    this.spawnSparks(cx, cy, 8, '#fbbf24');
+    if (isClick || Math.random() < 0.35) {
+      this.spawnSparks(cx, cy, isClick ? 8 : 3, '#fbbf24');
+    }
     this.lookaheadDirty = true;
 
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
     switch (engine) {
-      case 'rene-cartesian':
-        this.reneVx += (cx - this.reneX) * 2.8;
-        this.reneVy += (cy - this.reneY) * 2.8;
+      case 'rene-cartesian': {
+        const gain = isClick ? 2.4 : 0.75;
+        this.reneVx = clamp(this.reneVx + (cx - this.reneX) * gain, -2.6, 2.6);
+        this.reneVy = clamp(this.reneVy + (cy - this.reneY) * gain, -2.6, 2.6);
         break;
+      }
       case 'marbles-gravity': {
-        const m = this.marbles[Math.floor(Math.random() * this.marbles.length)];
+        if (!isClick) break;
+        const m = this.marbles[this.stepCounter % this.marbles.length];
         m.x = cx;
-        m.y = Math.min(0.4, cy);
-        m.vx = (cx - 0.5) * 1.5;
-        m.vy = 0.25;
+        m.y = Math.min(0.45, cy);
+        m.vx = clamp((cx - 0.5) * 1.4, -1.2, 1.2);
+        m.vy = 0.22;
         m.energy = 1;
         break;
       }
       case 'turing-orbit': {
-        this.turingOmega += (cx - 0.5) * 7;
-        const bitIdx = Math.floor(cy * 16) & 15;
-        this.turingReg ^= 1 << bitIdx;
-        this.turingFlipFlash = 1;
+        this.turingOmega = clamp(this.turingOmega + (cx - 0.5) * (isClick ? 5.5 : 0.8), -10, 10);
+        if (isClick) {
+          const angle = Math.atan2(cy - 0.5, cx - 0.5) - this.turingAngle;
+          const normAngle = ((angle % TWO_PI) + TWO_PI) % TWO_PI;
+          const bitIdx = Math.floor((normAngle / TWO_PI) * 16) & 15;
+          this.turingReg ^= 1 << bitIdx;
+          this.turingFlipFlash = 1;
+        }
         break;
       }
-      case 'rozeta-pendulum':
-        this.omega1 += (cx - 0.5) * 5.2;
-        this.omega2 += (cy - 0.5) * 6.0;
+      case 'rozeta-pendulum': {
+        const gain = isClick ? 4.2 : 0.9;
+        this.omega1 = clamp(this.omega1 + (cx - 0.5) * gain, -9, 9);
+        this.omega2 = clamp(this.omega2 + (cy - 0.5) * gain * 1.15, -10.5, 10.5);
         break;
-      case 'wotja-drift':
+      }
+      case 'wotja-drift': {
+        const gain = isClick ? 1.4 : 0.45;
         this.boids.forEach((b) => {
-          b.vx += (cx - b.x) * 1.6;
-          b.vy += (cy - b.y) * 1.6;
+          b.vx = clamp(b.vx + (cx - b.x) * gain, -2.2, 2.2);
+          b.vy = clamp(b.vy + (cy - b.y) * gain, -2.2, 2.2);
         });
         break;
+      }
       case 'sq64-kinetic': {
+        if (!isClick) break;
         const lane = Math.max(0, Math.min(3, Math.floor(cy * 4)));
-        this.sqVel[lane] = -this.sqVel[lane] * 1.25;
+        const nextSign = this.sqVel[lane] >= 0 ? -1 : 1;
+        const nextMag = clamp(Math.abs(this.sqVel[lane]) * 1.12, 0.48, 1.35);
+        this.sqVel[lane] = nextSign * nextMag;
         this.sqFlash[lane] = 1;
         break;
       }
       case 'play-chance-grid': {
         const col = Math.max(0, Math.min(3, Math.floor(cx * 4)));
         const row = Math.max(0, Math.min(3, Math.floor(cy * 4)));
-        this.waveVel[row * 4 + col] += 3.2;
+        const idx = row * 4 + col;
+        this.waveVel[idx] = clamp(this.waveVel[idx] + (isClick ? 3.2 : 1.1), -6.5, 6.5);
+        this.gridFlash[idx] = 0.85;
         break;
       }
-      case 'hapax-vector':
-        this.hapaxPhaseA += cx * Math.PI;
-        this.hapaxPhaseB += cy * Math.PI;
+      case 'hapax-vector': {
+        const scale = isClick ? 0.85 : 0.16;
+        this.hapaxPhaseA = (this.hapaxPhaseA + (cx - 0.5) * Math.PI * scale + TWO_PI) % TWO_PI;
+        this.hapaxPhaseB = (this.hapaxPhaseB + (cy - 0.5) * Math.PI * scale + TWO_PI) % TWO_PI;
         break;
-      case 't1-euclidean':
+      }
+      case 't1-euclidean': {
         this.gearPulses[0] = Math.max(2, Math.min(13, Math.round(cx * 11) + 2));
         this.gearPulses[1] = Math.max(3, Math.min(15, Math.round(cy * 12) + 3));
+        this.gearFlash[0] = 0.9;
+        this.gearFlash[1] = 0.9;
         break;
-      case 'stochas-markov':
-        this.markovTarget = Math.max(0, Math.min(7, Math.floor(cx * 8)));
-        this.markovLerp = 0;
+      }
+      case 'stochas-markov': {
+        let bestNode = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * TWO_PI - Math.PI * 0.5;
+          const nx = 0.5 + Math.cos(a) * 0.34;
+          const ny = 0.5 + Math.sin(a) * 0.34;
+          const d = Math.hypot(cx - nx, cy - ny);
+          if (d < bestDist) {
+            bestDist = d;
+            bestNode = i;
+          }
+        }
+        this.markovTarget = bestNode;
+        if (isClick) {
+          this.markovLerp = 0;
+        }
         break;
-      case 'ricochet-chamber':
+      }
+      case 'ricochet-chamber': {
+        const gain = isClick ? 0.85 : 0.28;
         this.ricochetBalls.forEach((b, idx) => {
           const dx = cx - b.x;
           const dy = cy - b.y;
           const dist = Math.max(0.08, Math.hypot(dx, dy));
-          const boost = idx === 0 ? 0.95 : 0.65;
-          b.vx += (dx / dist) * boost;
-          b.vy += (dy / dist) * boost;
+          const boost = idx === 0 ? gain : gain * 0.7;
+          b.vx = clamp(b.vx + (dx / dist) * boost, -1.4, 1.4);
+          b.vy = clamp(b.vy + (dy / dist) * boost, -1.4, 1.4);
           b.energy = 1;
         });
         break;
+      }
     }
   }
 

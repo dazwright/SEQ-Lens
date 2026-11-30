@@ -58,9 +58,21 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
     addAndMakeVisible(clearLoopButton);
     clearLoopButton.onClick = [this] { processorRef.triggerClearLoopCapture(); };
 
-    engineCombo.box.onChange = [this] { updateControlAvailability(); };
-    syncDawToggle.onClick = [this] { updateControlAvailability(); };
+    tooltipWindow.setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xff121619));
+    tooltipWindow.setColour(juce::TooltipWindow::textColourId, juce::Colour(0xffe6ebf2));
+    tooltipWindow.setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xff565f6a));
+
+    engineCombo.box.onChange    = [this] { updateControlAvailability(); updateContextTooltips(); };
+    syncDawToggle.onClick       = [this] { updateControlAvailability(); updateContextTooltips(); };
+    accentToggle.onClick        = [this] { updateContextTooltips(); };
+    loopFreezeToggle.onClick    = [this] { updateContextTooltips(); };
+    ratchetCombo.box.onChange   = [this] { updateContextTooltips(); };
+    logicModeCombo.box.onChange = [this] { updateContextTooltips(); };
+    gateTypeCombo.box.onChange  = [this] { updateContextTooltips(); };
+    voicingCombo.box.onChange   = [this] { updateContextTooltips(); };
+
     updateControlAvailability();
+    updateContextTooltips();
 
     setResizable(true, true);
     setResizeLimits(920, 620, 1440, 960);
@@ -174,6 +186,193 @@ void SEQLensAudioProcessorEditor::updateControlAvailability()
     setKnobEnabled(gravityKnob, useGravity);
     setKnobEnabled(frictionKnob, useFriction);
     setKnobEnabled(chaosKnob, useChaos);
+}
+
+void SEQLensAudioProcessorEditor::updateContextTooltips()
+{
+    const auto engine = static_cast<SequencerEngineType>(juce::jmax(0, engineCombo.box.getSelectedItemIndex()));
+    const bool syncDaw = syncDawToggle.getToggleState();
+    const bool accentOn = accentToggle.getToggleState();
+    const bool loopFrozen = loopFreezeToggle.getToggleState();
+    const int ratchetIdx = juce::jmax(0, ratchetCombo.box.getSelectedItemIndex());
+    const int logicIdx = juce::jmax(0, logicModeCombo.box.getSelectedItemIndex());
+    const int gateIdx = juce::jmax(0, gateTypeCombo.box.getSelectedItemIndex());
+    const bool monoMode = voicingCombo.box.getSelectedItemIndex() == 1;
+
+    auto setKnobTip = [](LabeledKnob& k, const juce::String& tip) {
+        k.slider.setTooltip(tip);
+        k.label.setTooltip(tip);
+    };
+    auto setComboTip = [](LabeledCombo& c, const juce::String& tip) {
+        c.box.setTooltip(tip);
+        c.label.setTooltip(tip);
+    };
+
+    juce::String engTip, gravTip, fricTip, chaosTip, notesTip, speedTip;
+    switch (engine)
+    {
+        case SequencerEngineType::ReneCartesian:
+            engTip   = "Vector Plane: Magnetic cursor orbits a 4x4 Cartesian pitch matrix.";
+            gravTip  = "Gravity: Magnetic spring attraction pulling the cursor toward center. Right-drag for random range.";
+            fricTip  = "Damping: Viscous drag calming orbital cursor velocity. Right-drag for random range.";
+            chaosTip = "Chaos: Rotational curl force carving wider paths across the grid. Right-drag for random range.";
+            notesTip = "Notes: Quantized scale degrees mapped across the 16 matrix cells. Right-drag for random range.";
+            speedTip = "Speed: Scales cursor velocity and clock step rate. Right-drag for random range.";
+            break;
+        case SequencerEngineType::MarblesGravity:
+            engTip   = "Galton Drop: Weighted balls fall through a pinboard into 16 pitch-memory bins.";
+            gravTip  = "Gravity: Downward acceleration on falling marbles. Right-drag for random range.";
+            fricTip  = "Damping: Absorbs bounce energy on peg and wall collisions. Right-drag for random range.";
+            chaosTip = "Chaos: Lateral peg scatter and memory-bin overwrite probability. Right-drag for random range.";
+            notesTip = "Notes: Active memory loop length and scale degree pool. Right-drag for random range.";
+            speedTip = "Speed: Accelerates marble drop physics and clock playback. Right-drag for random range.";
+            break;
+        case SequencerEngineType::TuringOrbit:
+            engTip   = "Flywheel Register: Rotating 16-bit magnetic shift register under a read head.";
+            gravTip  = "Gravity (Inactive): Not used by Flywheel Register.";
+            fricTip  = "Damping: Rotational stabilization pulling the flywheel toward target speed. Right-drag for random range.";
+            chaosTip = "Chaos: Bit-flip mutation chance per step to evolve the locked register loop. Right-drag for random range.";
+            notesTip = "Notes: Quantized scale note pool decoded from the register byte. Right-drag for random range.";
+            speedTip = "Speed: Rotor angular velocity and shift-register clock speed. Right-drag for random range.";
+            break;
+        case SequencerEngineType::RozetaPendulum:
+            engTip   = "Double Pendulum: Coupled Lagrangian two-arm pendulum triggering on center-axis crossings.";
+            gravTip  = "Gravity: Gravitational pull driving faster, punchier pendulum swings. Right-drag for random range.";
+            fricTip  = "Damping: Pivot friction to calm chaotic high-energy flips. Right-drag for random range.";
+            chaosTip = "Chaos (Inactive): Not used by Double Pendulum — chaos emerges naturally from arm physics.";
+            notesTip = "Notes: Quantized scale degrees spanned by lower bob height. Right-drag for random range.";
+            speedTip = "Speed: Scales pendulum simulation speed and clock stepping. Right-drag for random range.";
+            break;
+        case SequencerEngineType::WotjaDrift:
+            engTip   = "Gravity Flock: Eight harmonic particles drifting around six attractor wells.";
+            gravTip  = "Gravity: Pull drawing particles closer to their harmonic wells. Right-drag for random range.";
+            fricTip  = "Damping: Orbital drag smoothing drift velocity. Right-drag for random range.";
+            chaosTip = "Chaos: Tangential swirl slingshotting particles into wider orbits. Right-drag for random range.";
+            notesTip = "Notes: Scale degrees mapped vertically across the drift field. Right-drag for random range.";
+            speedTip = "Speed: Multiplies particle orbital velocity and step cadence. Right-drag for random range.";
+            break;
+        case SequencerEngineType::SQ64Kinetic:
+            engTip   = "Ballistic Rails: Four kinetic runners ricocheting between elastic bumpers.";
+            gravTip  = "Gravity: Drives runner travel velocity along all four lanes. Right-drag for random range.";
+            fricTip  = "Damping (Inactive): Not used by Ballistic Rails — rebounds stay elastic.";
+            chaosTip = "Chaos (Inactive): Not used by Ballistic Rails — rail motion stays deterministic.";
+            notesTip = "Notes: Quantized note pool distributed along the four rails. Right-drag for random range.";
+            speedTip = "Speed: Scales runner speed and step rate. Right-drag for random range.";
+            break;
+        case SequencerEngineType::PlayChanceGrid:
+            engTip   = "Ripple Tank: 4x4 elastic membrane propagating ripples across neighboring cells.";
+            gravTip  = "Gravity: Membrane spring tension for faster wave propagation. Right-drag for random range.";
+            fricTip  = "Damping: Wave decay rate controlling how long ripples resonate. Right-drag for random range.";
+            chaosTip = "Chaos: Random cell trigger chance and wave excitation. Right-drag for random range.";
+            notesTip = "Notes: Quantized scale degrees mapped to wave peak elevation. Right-drag for random range.";
+            speedTip = "Speed: Scales wave propagation and step clock speed. Right-drag for random range.";
+            break;
+        case SequencerEngineType::HapaxVector:
+            engTip   = "Lissajous Loom: Dual harmonic phase oscillators tracing continuous vector ribbons.";
+            gravTip  = "Gravity: Horizontal harmonic frequency shaping pitch contour sweeps. Right-drag for random range.";
+            fricTip  = "Damping (Inactive): Not used by Lissajous Loom — ribbons remain lossless.";
+            chaosTip = "Chaos: Vertical harmonic tension for polyrhythmic Lissajous figures. Right-drag for random range.";
+            notesTip = "Notes: Quantized note range spanned by the vector ribbon. Right-drag for random range.";
+            speedTip = "Speed: Multiplies Lissajous sweep speed and step rate. Right-drag for random range.";
+            break;
+        case SequencerEngineType::T1Euclidean:
+            engTip   = "Planetary Gears: Concentric Euclidean striker rings distributing even rhythmic pulses.";
+            gravTip  = "Gravity (Inactive): Not used by Planetary Gears — Euclidean pulses are geometric.";
+            fricTip  = "Damping (Inactive): Not used by Planetary Gears — gear speed stays clock-locked.";
+            chaosTip = "Chaos (Inactive): Not used by Planetary Gears — pulse spacing stays exact.";
+            notesTip = "Notes: Sets Euclidean cycle step count and scale degree pool. Right-drag for random range.";
+            speedTip = "Speed: Multiplies gear rotation and rhythmic pulse rate. Right-drag for random range.";
+            break;
+        case SequencerEngineType::StochasMarkov:
+            engTip   = "Markov Web: Probabilistic 8-node spring-filament state graph.";
+            gravTip  = "Gravity (Inactive): Not used by Markov Web.";
+            fricTip  = "Damping (Inactive): Not used by Markov Web.";
+            chaosTip = "Chaos: Probability of random long jumps vs stepwise neighbor moves. Right-drag for random range.";
+            notesTip = "Notes: Scale note pool mapped around the 8-node graph. Right-drag for random range.";
+            speedTip = "Speed: Controls transition cadence between Markov nodes. Right-drag for random range.";
+            break;
+        case SequencerEngineType::RicochetChamber:
+        default:
+            engTip   = "Ricochet Chamber: 4-wall customizable perimeter keyboard — click wall keys to toggle notes, drag inside to launch balls.";
+            gravTip  = "Gravity: Adds downward gravitational arc pulling bouncing balls toward the bottom keyboard. Right-drag for random range.";
+            fricTip  = "Damping: Controls wall bounce energy absorption. Right-drag for random range.";
+            chaosTip = "Chaos: Random deflection angle on wall impacts to vary bounce trajectories. Right-drag for random range.";
+            notesTip = "Wall Keys (Notes): Number of keys arranged along each of the 4 perimeter walls (1-16). Right-drag for random range.";
+            speedTip = "Speed: Controls bouncing ball travel speed across the chamber. Right-drag for random range.";
+            break;
+    }
+
+    setComboTip(engineCombo, engTip);
+    setComboTip(durationCombo,
+                engine == SequencerEngineType::RicochetChamber
+                    ? "Note Duration: Sets held rhythmic length for each wall-impact note (1/64 to 4 Bars)."
+                    : "Note Duration: Musical step division from 1/64th plucks up to 4-bar drones.");
+    setComboTip(rootCombo, "Root Note: Transposes the tonal key center for quantized MIDI output.");
+    setComboTip(scaleCombo, "Musical Scale: Quantizes all physics pitches into the selected musical mode.");
+
+    syncDawToggle.setTooltip(syncDaw
+        ? "DAW Tempo Sync (ON): Clock is locked to host DAW BPM and transport. Turn off to use the Tempo dial."
+        : "DAW Tempo Sync (FREE): Clock runs from the internal Tempo dial independently of DAW transport.");
+
+    setKnobTip(bpmKnob, syncDaw
+        ? "Tempo (Locked): Driven by host DAW BPM while DAW Sync is ON."
+        : "Free Tempo (BPM): Internal clock speed in beats per minute. Right-drag to set random range.");
+    setKnobTip(speedKnob, speedTip);
+    setKnobTip(noteCountKnob, notesTip);
+    setKnobTip(baseOctKnob, engine == SequencerEngineType::RicochetChamber
+        ? "Base Octave: Reference octave floor; each of the 4 walls adds its own octave offset. Right-drag for random range."
+        : "Base Octave: Lowest octave anchor for quantized MIDI notes. Right-drag for random range.");
+    setKnobTip(octRangeKnob, "Octave Range: Number of octaves above Base Octave that notes can span. Right-drag for random range.");
+    setKnobTip(gravityKnob, gravTip);
+    setKnobTip(frictionKnob, fricTip);
+    setKnobTip(chaosKnob, chaosTip);
+
+    setKnobTip(gateKnob, monoMode
+        ? "Gate Length (%): Hold duration before Note-Off (>100% legato; Monophonic voicing chokes overlaps unless Glide fires). Right-drag for random range."
+        : "Gate Length (%): Hold duration before Note-Off; short gates yield plucks, >100% creates legato overlap. Right-drag for random range.");
+    setKnobTip(velKnob, accentOn
+        ? "Velocity: Base MIDI loudness (Binary Accent ON boosts accented hits and softens unaccented hits). Right-drag for random range."
+        : "Velocity: Base MIDI note loudness (1-127) before physics dynamics and humanization. Right-drag for random range.");
+    setKnobTip(velVarKnob, accentOn
+        ? "Humanize (Velocity Variety): Turn Accent Mode off for organic velocity humanization. Right-drag for random range."
+        : "Humanize (Velocity Variety): Randomizes loudness around Base Velocity for expressive dynamics. Right-drag for random range.");
+    setKnobTip(ratchetProbKnob, ratchetIdx == 0
+        ? "Ratchet Probability: Select 2x, 3x, or 4x in Ratchets to activate burst retriggers. Right-drag for random range."
+        : "Ratchet Probability: Chance that a hit subdivides into a rapid-fire burst. Right-drag for random range.");
+    setKnobTip(glideKnob, "Glide / Slide: Sends MIDI CC65/CC5 portamento and overlapping legato notes for smooth pitch bends. Right-drag for random range.");
+    setComboTip(ratchetCombo, "Ratchets: Subdivides a single note event into 2x, 3x, or 4x rapid-fire retrigger bursts.");
+    accentToggle.setTooltip(accentOn
+        ? "Binary Accent Mode (ON): Switches hits sharply between accented and unaccented velocity levels."
+        : "Binary Accent Mode (OFF / Humanize): Uses smooth velocity variety and physics impact loudness.");
+
+    setKnobTip(mutationKnob, loopFrozen
+        ? "Mutation Rate: Gradually mutates pitches inside the frozen loop on each pass (0% = exact replay)."
+        : "Mutation Rate: Controls how aggressively stored sequence pitches evolve across cycles.");
+    setComboTip(loopBarsCombo, "Capture Window: Sets how many bars of recent generative MIDI output are locked when Freeze Loop is engaged.");
+
+    const char* logicTips[4] = {
+        "Boolean Logic (OFF): Physics Bit A triggers notes directly.",
+        "Boolean Logic (AND): Fires only when both Bit A and Bit B are active, thinning busy patterns.",
+        "Boolean Logic (OR): Fires whenever either Bit A or Bit B is active for denser fills.",
+        "Boolean Logic (XOR): Fires only when Bit A and Bit B differ for syncopated grooves."
+    };
+    setComboTip(logicModeCombo, logicTips[juce::jlimit(0, 3, logicIdx)]);
+
+    const char* gateTips[3] = {
+        "Gate Type (Single): Rising-edge only — ignores consecutive active steps until a rest.",
+        "Gate Type (Multiple): Re-triggers a fresh MIDI note on every active step.",
+        "Gate Type (Hold): Ties consecutive active steps together into sustained legato phrases."
+    };
+    setComboTip(gateTypeCombo, gateTips[juce::jlimit(0, 2, gateIdx)]);
+
+    setComboTip(voicingCombo, monoMode
+        ? "Voicing (Monophonic): Sends Note-Off to cut off the previous note before each new trigger."
+        : "Voicing (Polyphonic): Overlapping notes and chords ring out freely together.");
+
+    loopFreezeToggle.setTooltip(loopFrozen
+        ? "Freeze Loop (LOCKED): Replaying the captured loop window. Click to resume live physics generation."
+        : "Freeze Loop (LIVE): Click to freeze the last captured bars into a repeatable MIDI loop.");
+    clearLoopButton.setTooltip("Clear Buffer: Erases the rolling loop capture memory and resumes live generation.");
 }
 
 void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
