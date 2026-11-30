@@ -8,7 +8,18 @@ export type SequencerId =
   | 'play-chance-grid'
   | 'hapax-vector'
   | 't1-euclidean'
-  | 'stochas-markov';
+  | 'stochas-markov'
+  | 'ricochet-chamber';
+
+export type WallId = 'top' | 'right' | 'bottom' | 'left';
+export type WallOrder = 'asc' | 'desc' | 'center';
+
+export interface WallKeyboardConfig {
+  enabled: boolean;
+  octaveOffset: number; // -2..+2 relative to Base Octave
+  order: WallOrder;
+  activeKeys: boolean[]; // 16-key bitmask (first noteCount keys are active along the wall)
+}
 
 export type ScaleId =
   | 'chromatic'
@@ -110,6 +121,12 @@ export const SEQUENCER_LIST: SequencerMeta[] = [
     physicsModel: 'Probabilistic Spring-Filament State Graph',
     disabledControls: ['gravity', 'friction'],
   },
+  {
+    id: 'ricochet-chamber',
+    name: 'Ricochet Chamber',
+    physicsModel: '4-Wall Customizable Perimeter Keyboard & Elastic Balls',
+    disabledControls: [],
+  },
 ];
 
 export function getDisabledControls(
@@ -195,6 +212,9 @@ export interface SeqLensParams {
   gateType: GateTriggerType;
   voicingMode: VoicingMode;
 
+  // 4-Wall Customizable Keyboard state for Ricochet Chamber
+  wallKeyboards: Record<WallId, WallKeyboardConfig>;
+
   // Audio Monitor
   voiceMode: SynthVoiceMode;
   masterVolume: number; // 0..1
@@ -253,6 +273,33 @@ export const DEFAULT_PARAMS: SeqLensParams = {
   logicMode: 'OFF',
   gateType: 'Multiple',
   voicingMode: 'polyphonic',
+
+  wallKeyboards: {
+    top: {
+      enabled: true,
+      octaveOffset: 1,
+      order: 'asc',
+      activeKeys: new Array(16).fill(true),
+    },
+    right: {
+      enabled: true,
+      octaveOffset: 0,
+      order: 'desc',
+      activeKeys: new Array(16).fill(true),
+    },
+    bottom: {
+      enabled: true,
+      octaveOffset: -1,
+      order: 'asc',
+      activeKeys: new Array(16).fill(true),
+    },
+    left: {
+      enabled: true,
+      octaveOffset: 0,
+      order: 'asc',
+      activeKeys: new Array(16).fill(true),
+    },
+  },
 
   voiceMode: 'analog-poly',
   masterVolume: 0.72,

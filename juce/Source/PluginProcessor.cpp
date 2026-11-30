@@ -37,6 +37,20 @@ namespace ParamIDs {
     static constexpr const char* logicMode       = "logicMode";
     static constexpr const char* gateType        = "gateType";
     static constexpr const char* voicingMode     = "voicingMode";
+
+    // Ricochet Chamber 4-Wall Keyboards
+    static constexpr const char* wallTopOn       = "wallTopOn";
+    static constexpr const char* wallTopOct      = "wallTopOct";
+    static constexpr const char* wallTopOrder    = "wallTopOrder";
+    static constexpr const char* wallRightOn     = "wallRightOn";
+    static constexpr const char* wallRightOct    = "wallRightOct";
+    static constexpr const char* wallRightOrder  = "wallRightOrder";
+    static constexpr const char* wallBottomOn    = "wallBottomOn";
+    static constexpr const char* wallBottomOct   = "wallBottomOct";
+    static constexpr const char* wallBottomOrder = "wallBottomOrder";
+    static constexpr const char* wallLeftOn      = "wallLeftOn";
+    static constexpr const char* wallLeftOct     = "wallLeftOct";
+    static constexpr const char* wallLeftOrder   = "wallLeftOrder";
 }
 
 SEQLensAudioProcessor::SEQLensAudioProcessor()
@@ -115,6 +129,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
         ParamIDs::gateType, "Gate Type", juce::StringArray{ "Single", "Multiple", "Hold" }, 1));
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::voicingMode, "Voicing Mode", juce::StringArray{ "Polyphonic", "Monophonic" }, 0));
+
+    // Ricochet Chamber 4-Wall Independent Keyboards
+    const juce::StringArray wallOrderChoices { "Low -> High", "High -> Low", "Center-Out" };
+    p.push_back(std::make_unique<juce::AudioParameterBool>(ParamIDs::wallTopOn,       "Top Wall On",        true));
+    p.push_back(std::make_unique<juce::AudioParameterInt> (ParamIDs::wallTopOct,      "Top Wall Octave",    -2, 2, 1));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(ParamIDs::wallTopOrder,  "Top Wall Order",     wallOrderChoices, 0));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(ParamIDs::wallRightOn,     "Right Wall On",      true));
+    p.push_back(std::make_unique<juce::AudioParameterInt> (ParamIDs::wallRightOct,    "Right Wall Octave",  -2, 2, 0));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(ParamIDs::wallRightOrder,"Right Wall Order",   wallOrderChoices, 1));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(ParamIDs::wallBottomOn,    "Bottom Wall On",     true));
+    p.push_back(std::make_unique<juce::AudioParameterInt> (ParamIDs::wallBottomOct,   "Bottom Wall Octave", -2, 2, -1));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(ParamIDs::wallBottomOrder,"Bottom Wall Order", wallOrderChoices, 0));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(ParamIDs::wallLeftOn,      "Left Wall On",       true));
+    p.push_back(std::make_unique<juce::AudioParameterInt> (ParamIDs::wallLeftOct,     "Left Wall Octave",   -2, 2, 0));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(ParamIDs::wallLeftOrder, "Left Wall Order",    wallOrderChoices, 0));
 
     return { p.begin(), p.end() };
 }
@@ -344,6 +373,23 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const int engineIdx = static_cast<int>(apvts.getRawParameterValue(ParamIDs::sequencerEngine)->load());
     engineBank.setEngine(static_cast<SequencerEngineType>(engineIdx));
 
+    engineBank.setWallConfig(0,
+        apvts.getRawParameterValue(ParamIDs::wallTopOn)->load() > 0.5f,
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallTopOct)->load()),
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallTopOrder)->load()));
+    engineBank.setWallConfig(1,
+        apvts.getRawParameterValue(ParamIDs::wallRightOn)->load() > 0.5f,
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallRightOct)->load()),
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallRightOrder)->load()));
+    engineBank.setWallConfig(2,
+        apvts.getRawParameterValue(ParamIDs::wallBottomOn)->load() > 0.5f,
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallBottomOct)->load()),
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallBottomOrder)->load()));
+    engineBank.setWallConfig(3,
+        apvts.getRawParameterValue(ParamIDs::wallLeftOn)->load() > 0.5f,
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallLeftOct)->load()),
+        static_cast<int>(apvts.getRawParameterValue(ParamIDs::wallLeftOrder)->load()));
+
     const bool syncDaw = apvts.getRawParameterValue(ParamIDs::syncToDaw)->load() > 0.5f;
     double bpm = static_cast<double>(sampleRangedParam(RangeParamSlot::TempoBpm, ParamIDs::tempoBpm));
     bool isTransportPlaying = true;
@@ -482,8 +528,9 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         const auto trig = engineBank.evaluateStep(phys, clockTick);
         if (trig.fired)
         {
+            const int effectiveBaseOct = juce::jlimit(1, 6, baseOct + trig.octaveOffset);
             const int midiNote = ScaleQuantizer::quantizeNormalized(
-                trig.pitchNormalized, rootSemi, scaleType, baseOct, octSpan, noteCount);
+                trig.pitchNormalized, rootSemi, scaleType, effectiveBaseOct, octSpan, noteCount);
 
             int velocity = baseVel;
             if (accentBinary)

@@ -19,8 +19,17 @@ enum class SequencerEngineType : int
     PlayChanceGrid,        // Ripple Membrane — Wave Tank
     HapaxVector,           // Lissajous Ribbon — Vector Spline
     T1Euclidean,           // Planetary Gears — Euclidean Rings
-    StochasMarkov,         // Filament Graph — Chance Network
+    StochasMarkov,         // Markov Web — Chance Network
+    RicochetChamber,       // Ricochet Chamber — 4-Wall Perimeter Keyboard
     Count
+};
+
+struct WallKeyboardConfig
+{
+    bool enabled = true;
+    int octaveOffset = 0;   // -2..+2 relative to Base Octave
+    int orderMode = 0;      // 0 = Asc, 1 = Desc, 2 = Center-Out
+    uint16_t keyMask = 0xFFFFu;
 };
 
 enum class LogicGateMode : int
@@ -42,6 +51,7 @@ struct SequencerTrigger
 {
     bool fired = false;
     float pitchNormalized = 0.5f;   // [0..1] fed into ScaleQuantizer
+    int octaveOffset = 0;           // Per-wall octave offset (Ricochet Chamber)
     float velocityMod = 0.0f;       // [-0.5..+0.5] dynamic physics impact modifier
     bool accentHint = false;
     bool glideHint = false;
@@ -77,6 +87,9 @@ struct VisualSnapshot
     std::array<float, kMaxCells> cellFlash {};
     float pendulumAngle1 = 0.0f;
     float pendulumAngle2 = 0.0f;
+    std::array<std::array<float, 16>, 4> wallKeyFlash {};
+    std::array<WallKeyboardConfig, 4> wallConfigs {};
+    int wallKeyCount = 8;
     bool lastBitA = false;
     bool lastBitB = false;
     bool lastLogicOut = false;
@@ -133,9 +146,13 @@ struct EngineSimState
     float markovLerp = 0.0f;
     int markovTarget = 2;
 
+    std::array<VisualParticle, 3> ricochetBalls {};
+    std::array<WallKeyboardConfig, 4> wallConfigs {};
+
     bool prevLogicState = false;
     bool collisionTriggerPending = false;
     float collisionPitchNorm = 0.5f;
+    int collisionOctaveOffset = 0;
     float collisionVelMod = 0.0f;
     bool collisionAccent = false;
     bool collisionGlide = false;
@@ -169,6 +186,10 @@ public:
     EngineSimState captureSimState() const noexcept;
     void restoreSimState(const EngineSimState& state) noexcept;
 
+    /** Configures one of the 4 perimeter walls (0=Top, 1=Right, 2=Bottom, 3=Left). */
+    void setWallConfig(int wallIndex, bool enabled, int octaveOffset, int orderMode) noexcept;
+    void toggleWallKey(int wallIndex, int keyIndex) noexcept;
+
 private:
     float nextRandFloat() noexcept;
     int nextRandInt(int upperExclusive) noexcept;
@@ -186,6 +207,7 @@ private:
     void stepHapax(float dt, const PhysicsParameters& p);
     void stepT1(float dt, const PhysicsParameters& p);
     void stepStochas(float dt, const PhysicsParameters& p);
+    void stepRicochet(float dt, const PhysicsParameters& p);
 
     SequencerEngineType activeEngine = SequencerEngineType::ReneCartesian;
     uint32_t prngState = 0x5E01E45u;
@@ -240,10 +262,23 @@ private:
     float markovLerp = 0.0f;
     int markovTarget = 2;
 
+    // Ricochet Chamber 4-wall customizable keyboard state
+    std::array<VisualParticle, 3> ricochetBalls {};
+    std::array<std::array<float, 16>, 4> wallKeyFlash {};
+    std::array<WallKeyboardConfig, 4> wallConfigs {
+        WallKeyboardConfig { true,  1, 0, 0xFFFFu }, // Top
+        WallKeyboardConfig { true,  0, 1, 0xFFFFu }, // Right
+        WallKeyboardConfig { true, -1, 0, 0xFFFFu }, // Bottom
+        WallKeyboardConfig { true,  0, 0, 0xFFFFu }  // Left
+    };
+    std::array<std::atomic<uint16_t>, 4> wallKeyMasks {};
+    int lastWallKeyCount = 8;
+
     // Logic gate memory & pending collision event
     bool prevLogicState = false;
     bool collisionTriggerPending = false;
     float collisionPitchNorm = 0.5f;
+    int collisionOctaveOffset = 0;
     float collisionVelMod = 0.0f;
     bool collisionAccent = false;
     bool collisionGlide = false;

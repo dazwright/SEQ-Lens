@@ -10,6 +10,8 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 
 SequencerEngineBank::SequencerEngineBank()
 {
+    for (auto& mask : wallKeyMasks)
+        mask.store(0xFFFFu, std::memory_order_relaxed);
     initTables();
     resetAll();
 }
@@ -43,7 +45,8 @@ juce::StringArray SequencerEngineBank::getEngineNames()
         "Ripple Tank",
         "Lissajous Loom",
         "Planetary Gears",
-        "Markov Web"
+        "Markov Web",
+        "Ricochet Chamber"
     };
 }
 
@@ -103,10 +106,40 @@ void SequencerEngineBank::resetAll()
         b.state = static_cast<int>(i % 4);
     }
 
+    // Seed Ricochet Chamber 3 elastic balls and clear 4-wall key flashes
+    ricochetBalls[0] = { 0.34f, 0.36f,  0.46f, -0.34f, 0.9f, 0.032f, 0 };
+    ricochetBalls[1] = { 0.66f, 0.44f, -0.41f,  0.39f, 0.9f, 0.032f, 1 };
+    ricochetBalls[2] = { 0.50f, 0.64f,  0.35f,  0.43f, 0.9f, 0.032f, 2 };
+    for (auto& wall : wallKeyFlash)
+        wall.fill(0.0f);
+
     prevLogicState = false;
     collisionTriggerPending = false;
+    collisionOctaveOffset = 0;
     stepCounter = 0;
     publishSnapshot(false, false, false);
+}
+
+void SequencerEngineBank::setWallConfig(int wallIndex, bool enabled, int octaveOffset, int orderMode) noexcept
+{
+    if (wallIndex < 0 || wallIndex >= 4)
+        return;
+
+    auto& cfg = wallConfigs[static_cast<size_t>(wallIndex)];
+    cfg.enabled = enabled;
+    cfg.octaveOffset = juce::jlimit(-2, 2, octaveOffset);
+    cfg.orderMode = juce::jlimit(0, 2, orderMode);
+    cfg.keyMask = wallKeyMasks[static_cast<size_t>(wallIndex)].load(std::memory_order_relaxed);
+}
+
+void SequencerEngineBank::toggleWallKey(int wallIndex, int keyIndex) noexcept
+{
+    if (wallIndex < 0 || wallIndex >= 4 || keyIndex < 0 || keyIndex >= 16)
+        return;
+
+    const uint16_t bit = static_cast<uint16_t>(1u << static_cast<unsigned>(keyIndex));
+    const uint16_t prev = wallKeyMasks[static_cast<size_t>(wallIndex)].fetch_xor(bit, std::memory_order_relaxed);
+    wallConfigs[static_cast<size_t>(wallIndex)].keyMask = static_cast<uint16_t>(prev ^ bit);
 }
 
 void SequencerEngineBank::setEngine(SequencerEngineType type)
@@ -187,6 +220,17 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             markovLerp = 0.0f;
             break;
 
+        case SequencerEngineType::RicochetChamber:
+            for (size_t i = 0; i < ricochetBalls.size(); ++i)
+            {
+                auto& b = ricochetBalls[i];
+                const float spread = (static_cast<float>(i) - 1.0f) * 0.18f;
+                b.vx = juce::jlimit(-1.35f, 1.35f, b.vx + (cx - b.x) * 1.65f + spread);
+                b.vy = juce::jlimit(-1.35f, 1.35f, b.vy + (cy - b.y) * 1.65f - spread);
+                b.energy = 1.0f;
+            }
+            break;
+
         default:
             break;
     }
@@ -198,19 +242,23 @@ void SequencerEngineBank::stepPhysics(float dtSeconds, float speedScale, const P
 
     for (auto& f : gridFlash)
         f = std::max(0.0f, f - dt * 3.2f);
+    for (auto& wall : wallKeyFlash)
+        for (auto& f : wall)
+            f = std::max(0.0f, f - dt * 3.4f);
 
     switch (activeEngine)
     {
-        case SequencerEngineType::ReneCartesian:  stepRene(dt, params); break;
-        case SequencerEngineType::MarblesGravity: stepMarbles(dt, params); break;
-        case SequencerEngineType::TuringOrbit:    stepTuring(dt, params); break;
-        case SequencerEngineType::RozetaPendulum: stepRozeta(dt, params); break;
-        case SequencerEngineType::WotjaDrift:     stepWotja(dt, params); break;
-        case SequencerEngineType::SQ64Kinetic:    stepSQ64(dt, params); break;
-        case SequencerEngineType::PlayChanceGrid: stepPlayGrid(dt, params); break;
-        case SequencerEngineType::HapaxVector:    stepHapax(dt, params); break;
-        case SequencerEngineType::T1Euclidean:    stepT1(dt, params); break;
-        case SequencerEngineType::StochasMarkov:  stepStochas(dt, params); break;
+        case SequencerEngineType::ReneCartesian:   stepRene(dt, params); break;
+        case SequencerEngineType::MarblesGravity:  stepMarbles(dt, params); break;
+        case SequencerEngineType::TuringOrbit:     stepTuring(dt, params); break;
+        case SequencerEngineType::RozetaPendulum:  stepRozeta(dt, params); break;
+        case SequencerEngineType::WotjaDrift:      stepWotja(dt, params); break;
+        case SequencerEngineType::SQ64Kinetic:     stepSQ64(dt, params); break;
+        case SequencerEngineType::PlayChanceGrid:  stepPlayGrid(dt, params); break;
+        case SequencerEngineType::HapaxVector:     stepHapax(dt, params); break;
+        case SequencerEngineType::T1Euclidean:     stepT1(dt, params); break;
+        case SequencerEngineType::StochasMarkov:   stepStochas(dt, params); break;
+        case SequencerEngineType::RicochetChamber: stepRicochet(dt, params); break;
         default: break;
     }
 }
@@ -584,6 +632,164 @@ void SequencerEngineBank::stepStochas(float dt, const PhysicsParameters& p)
     };
 }
 
+void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
+{
+    for (size_t w = 0; w < 4; ++w)
+        wallConfigs[w].keyMask = wallKeyMasks[w].load(std::memory_order_relaxed);
+
+    const int keyCount = juce::jlimit(2, 16, p.noteCount);
+    lastWallKeyCount = keyCount;
+
+    constexpr float minX = 0.095f;
+    constexpr float maxX = 0.905f;
+    constexpr float minY = 0.145f;
+    constexpr float maxY = 0.855f;
+    constexpr float spanX = maxX - minX;
+    constexpr float spanY = maxY - minY;
+
+    const float grav = (p.gravity - 0.12f) * 1.15f;
+    const float bounce = juce::jlimit(0.68f, 1.04f, 1.02f - p.friction * 0.34f);
+
+    auto triggerWallHit = [&](int wallIdx, float alongPos, float impactSpeed) noexcept
+    {
+        const float clamped = juce::jlimit(0.0f, 0.9999f, alongPos);
+        const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(clamped * static_cast<float>(keyCount)));
+        const auto& cfg = wallConfigs[static_cast<size_t>(wallIdx)];
+        const bool keyOn = ((cfg.keyMask >> static_cast<unsigned>(keyIdx)) & 1u) != 0u;
+
+        if (!cfg.enabled || !keyOn)
+        {
+            wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)] =
+                std::max(wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)], 0.25f);
+            return;
+        }
+
+        float pitchNorm = 0.0f;
+        if (keyCount > 1)
+        {
+            if (cfg.orderMode == 1)
+                pitchNorm = static_cast<float>(keyCount - 1 - keyIdx) / static_cast<float>(keyCount - 1);
+            else if (cfg.orderMode == 2)
+                pitchNorm = std::abs(static_cast<float>(keyIdx) - static_cast<float>(keyCount - 1) * 0.5f)
+                          / std::max(0.5f, static_cast<float>(keyCount - 1) * 0.5f);
+            else
+                pitchNorm = static_cast<float>(keyIdx) / static_cast<float>(keyCount - 1);
+        }
+
+        wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)] = 1.0f;
+        collisionTriggerPending = true;
+        collisionPitchNorm = juce::jlimit(0.0f, 1.0f, pitchNorm);
+        collisionOctaveOffset = cfg.octaveOffset;
+        collisionVelMod = juce::jlimit(-0.25f, 0.48f, (impactSpeed - 0.45f) * 0.65f);
+        collisionAccent = (impactSpeed > 0.82f);
+        collisionGlide = ((wallIdx == 1 || wallIdx == 3) && impactSpeed < 0.55f);
+    };
+
+    for (auto& b : ricochetBalls)
+    {
+        b.vy += grav * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.energy = std::max(0.35f, b.energy - dt * 1.4f);
+
+        // Top wall (0)
+        if (b.y <= minY)
+        {
+            b.y = minY;
+            const float imp = std::abs(b.vy);
+            b.vy = std::max(0.22f, imp * bounce);
+            b.vx += (nextRandFloat() - 0.5f) * p.chaos * 0.55f;
+            triggerWallHit(0, (b.x - minX) / spanX, imp);
+            b.energy = 1.0f;
+        }
+        // Bottom wall (2)
+        else if (b.y >= maxY)
+        {
+            b.y = maxY;
+            const float imp = std::abs(b.vy);
+            b.vy = -std::max(0.32f, imp * bounce);
+            b.vx += (nextRandFloat() - 0.5f) * p.chaos * 0.55f;
+            triggerWallHit(2, (b.x - minX) / spanX, imp);
+            b.energy = 1.0f;
+        }
+
+        // Left wall (3) — low pitch at bottom, high pitch at top
+        if (b.x <= minX)
+        {
+            b.x = minX;
+            const float imp = std::abs(b.vx);
+            b.vx = std::max(0.22f, imp * bounce);
+            b.vy += (nextRandFloat() - 0.5f) * p.chaos * 0.55f;
+            triggerWallHit(3, 1.0f - (b.y - minY) / spanY, imp);
+            b.energy = 1.0f;
+        }
+        // Right wall (1) — low pitch at bottom, high pitch at top
+        else if (b.x >= maxX)
+        {
+            b.x = maxX;
+            const float imp = std::abs(b.vx);
+            b.vx = -std::max(0.22f, imp * bounce);
+            b.vy += (nextRandFloat() - 0.5f) * p.chaos * 0.55f;
+            triggerWallHit(1, 1.0f - (b.y - minY) / spanY, imp);
+            b.energy = 1.0f;
+        }
+
+        // Maintain healthy kinetic energy band
+        const float spd = std::hypot(b.vx, b.vy);
+        if (spd < 0.28f && spd > 0.0001f)
+        {
+            b.vx = (b.vx / spd) * 0.36f;
+            b.vy = (b.vy / spd) * 0.36f;
+        }
+        else if (spd > 1.45f)
+        {
+            b.vx = (b.vx / spd) * 1.45f;
+            b.vy = (b.vy / spd) * 1.45f;
+        }
+    }
+
+    // Elastic ball-to-ball collisions
+    constexpr float minDist = 0.064f;
+    for (size_t i = 0; i < ricochetBalls.size(); ++i)
+    {
+        for (size_t j = i + 1; j < ricochetBalls.size(); ++j)
+        {
+            auto& a = ricochetBalls[i];
+            auto& b = ricochetBalls[j];
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float dist = std::hypot(dx, dy);
+            if (dist < minDist && dist > 0.0001f)
+            {
+                const float nx = dx / dist;
+                const float ny = dy / dist;
+                const float overlap = (minDist - dist) * 0.5f;
+                a.x -= nx * overlap;
+                a.y -= ny * overlap;
+                b.x += nx * overlap;
+                b.y += ny * overlap;
+
+                const float dvx = a.vx - b.vx;
+                const float dvy = a.vy - b.vy;
+                const float rel = dvx * nx + dvy * ny;
+                if (rel > 0.0f)
+                {
+                    a.vx -= rel * nx;
+                    a.vy -= rel * ny;
+                    b.vx += rel * nx;
+                    b.vy += rel * ny;
+                    a.energy = 1.0f;
+                    b.energy = 1.0f;
+                }
+            }
+        }
+    }
+
+    activeBodyCount = 3;
+    for (size_t i = 0; i < 3; ++i)
+        bodies[i] = ricochetBalls[i];
+}
+
 bool SequencerEngineBank::applyBooleanLogic(bool bitA, bool bitB, LogicGateMode mode,
                                             GateTriggerType gateType, bool& shouldHold)
 {
@@ -642,15 +848,35 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
         }
     }
 
-    if (collisionTriggerPending && !clockTickOccurred)
+    if (activeEngine == SequencerEngineType::RicochetChamber)
     {
+        if (!collisionTriggerPending)
+        {
+            publishSnapshot(false, false, prevLogicState);
+            return out;
+        }
+
         out.pitchNormalized = collisionPitchNorm;
+        out.octaveOffset = collisionOctaveOffset;
         out.velocityMod = collisionVelMod;
         out.accentHint = collisionAccent;
         out.glideHint = collisionGlide;
         bitA = true;
         bitB = (collisionVelMod >= 0.0f);
         collisionTriggerPending = false;
+        collisionOctaveOffset = 0;
+    }
+    else if (collisionTriggerPending && !clockTickOccurred)
+    {
+        out.pitchNormalized = collisionPitchNorm;
+        out.octaveOffset = collisionOctaveOffset;
+        out.velocityMod = collisionVelMod;
+        out.accentHint = collisionAccent;
+        out.glideHint = collisionGlide;
+        bitA = true;
+        bitB = (collisionVelMod >= 0.0f);
+        collisionTriggerPending = false;
+        collisionOctaveOffset = 0;
     }
     else
     {
@@ -811,6 +1037,9 @@ void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
     dst.cellFlash = gridFlash;
     dst.pendulumAngle1 = theta1;
     dst.pendulumAngle2 = theta2;
+    dst.wallKeyFlash = wallKeyFlash;
+    dst.wallConfigs = wallConfigs;
+    dst.wallKeyCount = lastWallKeyCount;
     dst.lastBitA = bitA;
     dst.lastBitB = bitB;
     dst.lastLogicOut = logicOut;
@@ -859,9 +1088,12 @@ EngineSimState SequencerEngineBank::captureSimState() const noexcept
     s.markovNode = markovNode;
     s.markovLerp = markovLerp;
     s.markovTarget = markovTarget;
+    s.ricochetBalls = ricochetBalls;
+    s.wallConfigs = wallConfigs;
     s.prevLogicState = prevLogicState;
     s.collisionTriggerPending = collisionTriggerPending;
     s.collisionPitchNorm = collisionPitchNorm;
+    s.collisionOctaveOffset = collisionOctaveOffset;
     s.collisionVelMod = collisionVelMod;
     s.collisionAccent = collisionAccent;
     s.collisionGlide = collisionGlide;
@@ -903,9 +1135,14 @@ void SequencerEngineBank::restoreSimState(const EngineSimState& s) noexcept
     markovNode = s.markovNode;
     markovLerp = s.markovLerp;
     markovTarget = s.markovTarget;
+    ricochetBalls = s.ricochetBalls;
+    wallConfigs = s.wallConfigs;
+    for (size_t w = 0; w < 4; ++w)
+        wallKeyMasks[w].store(s.wallConfigs[w].keyMask, std::memory_order_relaxed);
     prevLogicState = s.prevLogicState;
     collisionTriggerPending = s.collisionTriggerPending;
     collisionPitchNorm = s.collisionPitchNorm;
+    collisionOctaveOffset = s.collisionOctaveOffset;
     collisionVelMod = s.collisionVelMod;
     collisionAccent = s.collisionAccent;
     collisionGlide = s.collisionGlide;

@@ -7,6 +7,7 @@ import {
   RangeableParamKey,
   sampleParamValue,
   SeqLensParams,
+  WallId,
 } from './types';
 import { midiToNoteName, quantizeNormalizedPitch } from './scales';
 
@@ -91,6 +92,10 @@ export interface PhysicsStateSnapshot {
   markovLerp: number;
   markovWeights: number[];
 
+  // Ricochet Chamber (4-wall keyboard)
+  ricochetBalls: MarbleBody[];
+  ricochetWallFlash: Record<WallId, number[]>;
+
   // Shared Telemetry & Sparks
   sparks: Spark[];
   bitA: boolean;
@@ -104,6 +109,7 @@ export interface PhysicsStateSnapshot {
 
 interface RawTrigger {
   pitchNorm: number;
+  octaveOffset?: number;
   velMod: number;
   accentHint: boolean;
   glideHint: boolean;
@@ -199,6 +205,15 @@ export class PhysicsSequencerEngine {
   private markovLerp = 0;
   private markovWeights = [0.9, 0.5, 0.75, 0.4, 0.85, 0.55, 0.65, 0.7];
 
+  private ricochetBalls: MarbleBody[] = [];
+  private ricochetWallFlash: Record<WallId, number[]> = {
+    top: new Array(16).fill(0),
+    right: new Array(16).fill(0),
+    bottom: new Array(16).fill(0),
+    left: new Array(16).fill(0),
+  };
+  private pendingRicochetHits: RawTrigger[] = [];
+
   private sparks: Spark[] = [];
   private lastBitA = false;
   private lastBitB = false;
@@ -240,6 +255,19 @@ export class PhysicsSequencerEngine {
       radius: 0.02,
       trail: [],
     }));
+
+    this.ricochetBalls = [
+      { x: 0.34, y: 0.38, vx: 0.58, vy: -0.44, energy: 0.9, radius: 0.022, trail: [] },
+      { x: 0.66, y: 0.54, vx: -0.46, vy: 0.52, energy: 0.85, radius: 0.022, trail: [] },
+      { x: 0.50, y: 0.32, vx: 0.36, vy: 0.61, energy: 0.8, radius: 0.022, trail: [] },
+    ];
+    this.ricochetWallFlash = {
+      top: new Array(16).fill(0),
+      right: new Array(16).fill(0),
+      bottom: new Array(16).fill(0),
+      left: new Array(16).fill(0),
+    };
+    this.pendingRicochetHits = [];
 
     this.waveHeight.fill(0);
     this.waveVel.fill(0);
@@ -365,6 +393,17 @@ export class PhysicsSequencerEngine {
         this.markovTarget = Math.max(0, Math.min(7, Math.floor(cx * 8)));
         this.markovLerp = 0;
         break;
+      case 'ricochet-chamber':
+        this.ricochetBalls.forEach((b, idx) => {
+          const dx = cx - b.x;
+          const dy = cy - b.y;
+          const dist = Math.max(0.08, Math.hypot(dx, dy));
+          const boost = idx === 0 ? 0.95 : 0.65;
+          b.vx += (dx / dist) * boost;
+          b.vy += (dy / dist) * boost;
+          b.energy = 1;
+        });
+        break;
     }
   }
 
@@ -431,6 +470,10 @@ export class PhysicsSequencerEngine {
     for (let i = 0; i < 16; i++) {
       this.gridFlash[i] = Math.max(0, this.gridFlash[i] - dt * 3.0);
       this.marblesBinsFlash[i] = Math.max(0, this.marblesBinsFlash[i] - dt * 3.2);
+      this.ricochetWallFlash.top[i] = Math.max(0, this.ricochetWallFlash.top[i] - dt * 3.4);
+      this.ricochetWallFlash.right[i] = Math.max(0, this.ricochetWallFlash.right[i] - dt * 3.4);
+      this.ricochetWallFlash.bottom[i] = Math.max(0, this.ricochetWallFlash.bottom[i] - dt * 3.4);
+      this.ricochetWallFlash.left[i] = Math.max(0, this.ricochetWallFlash.left[i] - dt * 3.4);
     }
     for (let i = 0; i < 4; i++) this.sqFlash[i] = Math.max(0, this.sqFlash[i] - dt * 3.4);
     for (let i = 0; i < 3; i++) this.gearFlash[i] = Math.max(0, this.gearFlash[i] - dt * 3.4);
@@ -593,8 +636,19 @@ export class PhysicsSequencerEngine {
       }
     }
 
-    const raw = this.evaluateEngineTrigger(effectivePhysicsParams, clockTick, isLive);
-    if (raw) {
+    const triggersToProcess: RawTrigger[] = [];
+    if (params.engine === 'ricochet-chamber') {
+      while (this.pendingRicochetHits.length > 0) {
+        const hit = this.pendingRicochetHits.shift()!;
+        triggersToProcess.push(hit);
+      }
+      this.pendingCollision = null;
+    } else {
+      const raw = this.evaluateEngineTrigger(effectivePhysicsParams, clockTick, isLive);
+      if (raw) triggersToProcess.push(raw);
+    }
+
+    for (const raw of triggersToProcess) {
       const logic = this.applyBooleanLogic(raw.bitA, raw.bitB, params.logicMode, params.gateType);
       if (logic.fire) {
         // Sample random values inside any active Pitch & Articulation ranges for this note
@@ -618,11 +672,12 @@ export class PhysicsSequencerEngine {
           this.lastSampled.glideAmount = effGlideAmt;
         }
 
+        const shiftedBaseOct = Math.max(1, Math.min(6, effBaseOct + (raw.octaveOffset ?? 0)));
         const midiNote = quantizeNormalizedPitch(
           raw.pitchNorm,
           params.rootNote,
           params.scale,
-          effBaseOct,
+          shiftedBaseOct,
           effOctSpan,
           effNoteCount
         );
@@ -747,6 +802,9 @@ export class PhysicsSequencerEngine {
     c.markovTarget = this.markovTarget;
     c.markovLerp = this.markovLerp;
     c.markovWeights = [...this.markovWeights];
+
+    c.ricochetBalls = this.ricochetBalls.map((b) => ({ ...b, trail: [] }));
+    c.pendingRicochetHits = this.pendingRicochetHits.map((h) => ({ ...h }));
 
     c.pendingCollision = this.pendingCollision ? { ...this.pendingCollision } : null;
     c.stepBpmSample = this.stepBpmSample;
@@ -1096,6 +1154,143 @@ export class PhysicsSequencerEngine {
         this.markovLerp = Math.min(1, this.markovLerp + dt * 4.2);
         break;
       }
+
+      case 'ricochet-chamber': {
+        const minX = 0.072;
+        const maxX = 0.928;
+        const minY = 0.145;
+        const maxY = 0.855;
+        const keyCount = Math.max(1, Math.min(16, Math.round(p.noteCount)));
+        const gravityPull = p.gravity * 1.45;
+        const bounce = Math.max(0.72, Math.min(0.99, 0.99 - p.friction * 0.24));
+        const drag = 1 - p.friction * 0.22 * dt;
+
+        const handleWallHit = (wall: WallId, pos01: number, impactSpd: number, sx: number, sy: number) => {
+          const clampedPos = Math.max(0, Math.min(0.9999, pos01));
+          const keyIdx = Math.max(0, Math.min(keyCount - 1, Math.floor(clampedPos * keyCount)));
+          if (isLive) this.ricochetWallFlash[wall][keyIdx] = 1.0;
+
+          const wallCfg = p.wallKeyboards[wall];
+          if (!wallCfg.enabled || !wallCfg.activeKeys[keyIdx]) return;
+
+          let orderedIdx = keyIdx;
+          if (wallCfg.order === 'desc') {
+            orderedIdx = keyCount - 1 - keyIdx;
+          } else if (wallCfg.order === 'center' && keyCount > 1) {
+            const center = (keyCount - 1) * 0.5;
+            orderedIdx = Math.round(Math.abs(keyIdx - center) * 2);
+          }
+          const pitchNorm = keyCount > 1 ? Math.max(0, Math.min(1, orderedIdx / (keyCount - 1))) : 0;
+
+          this.pendingRicochetHits.push({
+            pitchNorm,
+            octaveOffset: wallCfg.octaveOffset,
+            velMod: Math.max(-0.28, Math.min(0.45, impactSpd * 0.55 - 0.2)),
+            accentHint: impactSpd > 0.78,
+            glideHint: wall === 'left' || wall === 'right' ? impactSpd > 0.92 : false,
+            ratchetHint: 1,
+            bitA: true,
+            bitB: wall === 'top' || wall === 'right',
+            sparkX: sx,
+            sparkY: sy,
+          });
+        };
+
+        for (let i = 0; i < this.ricochetBalls.length; i++) {
+          const b = this.ricochetBalls[i];
+          b.vy += gravityPull * dt;
+          b.vx *= drag;
+          b.vy *= drag;
+
+          // Keep balls energetically moving so high damping never stalls them dead on the floor
+          const spd = Math.hypot(b.vx, b.vy);
+          const minSpd = 0.34 + (1 - p.friction) * 0.22;
+          const maxSpd = 1.45;
+          if (spd < minSpd && spd > 0.0001) {
+            b.vx = (b.vx / spd) * minSpd;
+            b.vy = (b.vy / spd) * minSpd;
+          } else if (spd > maxSpd) {
+            b.vx = (b.vx / spd) * maxSpd;
+            b.vy = (b.vy / spd) * maxSpd;
+          }
+
+          b.x += b.vx * dt;
+          b.y += b.vy * dt;
+          b.energy = Math.max(0.25, b.energy - dt * 1.4);
+
+          if (isLive) {
+            b.trail.push({ x: b.x, y: b.y, alpha: 1 });
+            if (b.trail.length > 18) b.trail.shift();
+            b.trail.forEach((t) => (t.alpha *= 0.89));
+          }
+
+          const jitter = () => (this.nextRandom() - 0.5) * p.chaos * 0.44;
+
+          if (b.y <= minY) {
+            const impact = Math.abs(b.vy);
+            b.y = minY;
+            b.vy = Math.max(0.24, impact * bounce);
+            b.vx += jitter();
+            b.energy = 1;
+            handleWallHit('top', (b.x - minX) / (maxX - minX), impact, b.x, minY);
+          } else if (b.y >= maxY) {
+            const impact = Math.abs(b.vy);
+            b.y = maxY;
+            // Ensure bottom bounce overcomes gravity enough to stay lively across walls
+            b.vy = -Math.max(0.32 + p.gravity * 0.36, impact * bounce);
+            b.vx += jitter();
+            b.energy = 1;
+            handleWallHit('bottom', (b.x - minX) / (maxX - minX), impact, b.x, maxY);
+          }
+
+          if (b.x <= minX) {
+            const impact = Math.abs(b.vx);
+            b.x = minX;
+            b.vx = Math.max(0.24, impact * bounce);
+            b.vy += jitter();
+            b.energy = 1;
+            handleWallHit('left', 1 - (b.y - minY) / (maxY - minY), impact, minX, b.y);
+          } else if (b.x >= maxX) {
+            const impact = Math.abs(b.vx);
+            b.x = maxX;
+            b.vx = -Math.max(0.24, impact * bounce);
+            b.vy += jitter();
+            b.energy = 1;
+            handleWallHit('right', 1 - (b.y - minY) / (maxY - minY), impact, maxX, b.y);
+          }
+        }
+
+        // Elastic ball-to-ball collisions so trajectories organically cross-pollinate walls
+        for (let i = 0; i < this.ricochetBalls.length; i++) {
+          for (let j = i + 1; j < this.ricochetBalls.length; j++) {
+            const a = this.ricochetBalls[i];
+            const b = this.ricochetBalls[j];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy);
+            const minDist = 0.044;
+            if (dist < minDist && dist > 0.0001) {
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const overlap = (minDist - dist) * 0.5;
+              a.x -= nx * overlap;
+              a.y -= ny * overlap;
+              b.x += nx * overlap;
+              b.y += ny * overlap;
+              const dvx = a.vx - b.vx;
+              const dvy = a.vy - b.vy;
+              const rel = dvx * nx + dvy * ny;
+              if (rel > 0) {
+                a.vx -= rel * nx;
+                a.vy -= rel * ny;
+                b.vx += rel * nx;
+                b.vy += rel * ny;
+              }
+            }
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -1309,6 +1504,9 @@ export class PhysicsSequencerEngine {
           sparkY: 0.5 + Math.sin(ang) * 0.34,
         };
       }
+
+      case 'ricochet-chamber':
+        return null;
     }
   }
 
@@ -1350,6 +1548,8 @@ export class PhysicsSequencerEngine {
       markovTarget: this.markovTarget,
       markovLerp: this.markovLerp,
       markovWeights: this.markovWeights,
+      ricochetBalls: this.ricochetBalls,
+      ricochetWallFlash: this.ricochetWallFlash,
       sparks: this.sparks,
       bitA: this.lastBitA,
       bitB: this.lastBitB,

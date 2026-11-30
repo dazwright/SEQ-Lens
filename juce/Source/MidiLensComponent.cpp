@@ -102,8 +102,9 @@ void MidiLensComponent::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
             if (!trig.fired)
                 continue;
 
+            const int effBaseOct = juce::jlimit(1, 6, ctx.baseOct + trig.octaveOffset);
             const int midiNote = ScaleQuantizer::quantizeNormalized(
-                trig.pitchNormalized, ctx.rootSemi, ctx.scaleType, ctx.baseOct, ctx.octSpan, ctx.noteCount);
+                trig.pitchNormalized, ctx.rootSemi, ctx.scaleType, effBaseOct, ctx.octSpan, ctx.noteCount);
 
             int velocity = ctx.baseVel;
             if (ctx.accentBinary)
@@ -209,10 +210,55 @@ void MidiLensComponent::timerCallback()
 
 void MidiLensComponent::mouseDown(const juce::MouseEvent& e)
 {
-    if (physicsStageBounds.contains(e.position) && impulseCallback)
+    if (!physicsStageBounds.contains(e.position))
+        return;
+
+    const float nx = (e.position.x - physicsStageBounds.getX()) / physicsStageBounds.getWidth();
+    const float ny = (e.position.y - physicsStageBounds.getY()) / physicsStageBounds.getHeight();
+
+    if (engineBank.getEngine() == SequencerEngineType::RicochetChamber)
     {
-        const float nx = (e.position.x - physicsStageBounds.getX()) / physicsStageBounds.getWidth();
-        const float ny = (e.position.y - physicsStageBounds.getY()) / physicsStageBounds.getHeight();
+        constexpr float minX = 0.095f;
+        constexpr float maxX = 0.905f;
+        constexpr float minY = 0.145f;
+        constexpr float maxY = 0.855f;
+        const auto snap = engineBank.getVisualSnapshot();
+        const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
+
+        if (ny < minY && nx >= minX && nx <= maxX)
+        {
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / (maxX - minX)) * static_cast<float>(keyCount)));
+            engineBank.toggleWallKey(0, keyIdx);
+            lookaheadRefreshCounter = 6;
+            return;
+        }
+        if (ny > maxY && nx >= minX && nx <= maxX)
+        {
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(((nx - minX) / (maxX - minX)) * static_cast<float>(keyCount)));
+            engineBank.toggleWallKey(2, keyIdx);
+            lookaheadRefreshCounter = 6;
+            return;
+        }
+        if (nx < minX && ny >= minY && ny <= maxY)
+        {
+            const float along = 1.0f - (ny - minY) / (maxY - minY);
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(along * static_cast<float>(keyCount)));
+            engineBank.toggleWallKey(3, keyIdx);
+            lookaheadRefreshCounter = 6;
+            return;
+        }
+        if (nx > maxX && ny >= minY && ny <= maxY)
+        {
+            const float along = 1.0f - (ny - minY) / (maxY - minY);
+            const int keyIdx = juce::jlimit(0, keyCount - 1, static_cast<int>(along * static_cast<float>(keyCount)));
+            engineBank.toggleWallKey(1, keyIdx);
+            lookaheadRefreshCounter = 6;
+            return;
+        }
+    }
+
+    if (impulseCallback)
+    {
         impulseCallback(nx, ny);
         lookaheadRefreshCounter = 6;
     }
@@ -220,7 +266,19 @@ void MidiLensComponent::mouseDown(const juce::MouseEvent& e)
 
 void MidiLensComponent::mouseDrag(const juce::MouseEvent& e)
 {
-    mouseDown(e);
+    if (!physicsStageBounds.contains(e.position) || !impulseCallback)
+        return;
+
+    const float nx = (e.position.x - physicsStageBounds.getX()) / physicsStageBounds.getWidth();
+    const float ny = (e.position.y - physicsStageBounds.getY()) / physicsStageBounds.getHeight();
+    if (engineBank.getEngine() == SequencerEngineType::RicochetChamber)
+    {
+        if (nx < 0.095f || nx > 0.905f || ny < 0.145f || ny > 0.855f)
+            return;
+    }
+
+    impulseCallback(nx, ny);
+    lookaheadRefreshCounter = 6;
 }
 
 void MidiLensComponent::paint(juce::Graphics& g)
@@ -315,6 +373,59 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
         }
     }
 
+    // Draw 4-sided customizable perimeter keyboards for Ricochet Chamber
+    if (engine == SequencerEngineType::RicochetChamber)
+    {
+        const float sideW = area.getWidth() * 0.095f;
+        const float topH = area.getHeight() * 0.145f;
+        const float innerX = area.getX() + sideW;
+        const float innerY = area.getY() + topH;
+        const float innerW = area.getWidth() - sideW * 2.0f;
+        const float innerH = area.getHeight() - topH * 2.0f;
+        const int keyCount = juce::jlimit(2, 16, snap.wallKeyCount);
+
+        auto drawKeyRect = [&](juce::Rectangle<float> r, int wallIdx, int keyIdx)
+        {
+            const auto& cfg = snap.wallConfigs[static_cast<size_t>(wallIdx)];
+            const bool keyOn = ((cfg.keyMask >> static_cast<unsigned>(keyIdx)) & 1u) != 0u;
+            const float flash = snap.wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)];
+
+            if (!cfg.enabled)
+                g.setColour(juce::Colour(0xff14191c));
+            else if (!keyOn)
+                g.setColour(juce::Colour(0xff161d1b));
+            else if (flash > 0.04f)
+                g.setColour(juce::Colour(0xff2c3d36).interpolatedWith(juce::Colour(0xfff59e0b), flash));
+            else
+                g.setColour(juce::Colour(0xff1d312a));
+
+            g.fillRoundedRectangle(r.reduced(1.0f), 2.0f);
+            g.setColour((cfg.enabled && keyOn)
+                            ? juce::Colour(0xff52d1a0).withAlpha(0.45f + flash * 0.55f)
+                            : juce::Colour(0xff2a3338));
+            g.drawRoundedRectangle(r.reduced(1.0f), 2.0f, flash > 0.1f ? 1.4f : 0.8f);
+        };
+
+        const float hStep = innerW / static_cast<float>(keyCount);
+        const float vStep = innerH / static_cast<float>(keyCount);
+        for (int k = 0; k < keyCount; ++k)
+        {
+            // Top wall (0)
+            drawKeyRect({ innerX + static_cast<float>(k) * hStep, area.getY() + 1.0f, hStep, topH - 2.0f }, 0, k);
+            // Bottom wall (2)
+            drawKeyRect({ innerX + static_cast<float>(k) * hStep, innerY + innerH + 1.0f, hStep, topH - 2.0f }, 2, k);
+            // Left wall (3): k=0 at bottom, k=keyCount-1 at top
+            const float vy = innerY + innerH - static_cast<float>(k + 1) * vStep;
+            drawKeyRect({ area.getX() + 1.0f, vy, sideW - 2.0f, vStep }, 3, k);
+            // Right wall (1): k=0 at bottom, k=keyCount-1 at top
+            drawKeyRect({ innerX + innerW + 1.0f, vy, sideW - 2.0f, vStep }, 1, k);
+        }
+
+        // Inner chamber frame
+        g.setColour(juce::Colour(0xff3c5e50).withAlpha(0.7f));
+        g.drawRect(innerX, innerY, innerW, innerH, 1.0f);
+    }
+
     // Draw active physics bodies
     for (int i = 0; i < snap.particleCount && i < static_cast<int>(VisualSnapshot::kMaxParticles); ++i)
     {
@@ -336,7 +447,12 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
     const juce::String hud = "BIT A:" + juce::String(snap.lastBitA ? "1" : "0")
                            + "  B:" + juce::String(snap.lastBitB ? "1" : "0")
                            + (loopFrozen.load() ? "  [LOOP LOCKED]" : "  [LIVE PHYSICS]");
-    g.drawText(hud, area.reduced(6.0f).withHeight(14.0f), juce::Justification::centredLeft);
+    const auto hudBounds = (engine == SequencerEngineType::RicochetChamber)
+        ? juce::Rectangle<float>(area.getX() + area.getWidth() * 0.095f + 5.0f,
+                                 area.getY() + area.getHeight() * 0.145f + 3.0f,
+                                 area.getWidth() * 0.81f - 10.0f, 14.0f)
+        : area.reduced(6.0f).withHeight(14.0f);
+    g.drawText(hud, hudBounds, juce::Justification::centredLeft);
 
     g.setColour(juce::Colour(0xff2c3d36));
     g.drawRoundedRectangle(area, 4.0f, 1.0f);

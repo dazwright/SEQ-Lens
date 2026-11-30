@@ -116,7 +116,7 @@ jobs:
 
       - name: Configure CMake (Windows x64 MSVC)
         run: |
-          cmake -S juce -B build-win -G "Visual Studio 17 2022" -A x64
+          cmake -S juce -B build-win -A x64
 
       - name: Build VST3 and Standalone
         run: |

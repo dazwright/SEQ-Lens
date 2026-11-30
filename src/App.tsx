@@ -15,6 +15,9 @@ import {
   SequencerId,
   SynthVoiceMode,
   VoicingMode,
+  WallId,
+  WallKeyboardConfig,
+  WallOrder,
 } from './engine/types';
 import { ROOT_NAMES, SCALES } from './engine/scales';
 import { PhysicsSequencerEngine } from './engine/physicsSequencers';
@@ -64,6 +67,37 @@ export default function App() {
         nextRanges[key] = end;
       }
       return { ...prev, paramRanges: nextRanges };
+    });
+  }, []);
+
+  const updateWallKeyboard = useCallback((wall: WallId, patch: Partial<WallKeyboardConfig>) => {
+    setParams((prev) => ({
+      ...prev,
+      wallKeyboards: {
+        ...prev.wallKeyboards,
+        [wall]: {
+          ...prev.wallKeyboards[wall],
+          ...patch,
+        },
+      },
+    }));
+  }, []);
+
+  const handleToggleWallKey = useCallback((wall: WallId, keyIdx: number) => {
+    setParams((prev) => {
+      const curr = prev.wallKeyboards[wall];
+      const nextKeys = [...curr.activeKeys];
+      nextKeys[keyIdx] = !nextKeys[keyIdx];
+      return {
+        ...prev,
+        wallKeyboards: {
+          ...prev.wallKeyboards,
+          [wall]: {
+            ...curr,
+            activeKeys: nextKeys,
+          },
+        },
+      };
     });
   }, []);
 
@@ -288,7 +322,144 @@ export default function App() {
             lastEvent={lastEvent}
             isPlaying={isPlaying}
             onCanvasImpulse={handleCanvasImpulse}
+            onToggleWallKey={handleToggleWallKey}
           />
+
+          {/* Ricochet Chamber: Independent 4-Wall Perimeter Keyboard Customizer */}
+          {params.engine === 'ricochet-chamber' && (
+            <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#9da3ab]">
+                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+                  4-Wall Perimeter Keyboards
+                </h2>
+                <span className="font-mono-tech text-[10px] text-[#4c5158]">
+                  Click any key on the chamber walls above to mute or enable individual notes
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(
+                  [
+                    { id: 'top', label: 'Top Wall', accent: 'text-[#9c4c07]' },
+                    { id: 'bottom', label: 'Bottom Wall', accent: 'text-[#9c4c07]' },
+                    { id: 'left', label: 'Left Wall', accent: 'text-[#115e59]' },
+                    { id: 'right', label: 'Right Wall', accent: 'text-[#115e59]' },
+                  ] as { id: WallId; label: string; accent: string }[]
+                ).map((wall) => {
+                  const cfg = params.wallKeyboards[wall.id];
+                  const activeCount = cfg.activeKeys
+                    .slice(0, Math.round(params.noteCount))
+                    .filter(Boolean).length;
+
+                  return (
+                    <div
+                      key={wall.id}
+                      className={`min-w-0 overflow-hidden rounded-[3px] border px-3 py-2.5 flex flex-col gap-2 transition-opacity ${
+                        cfg.enabled
+                          ? 'bg-[#c5c9cf]/75 border-[#8b9199]'
+                          : 'bg-[#b7bcc3]/55 border-[#9aa0a8] opacity-65'
+                      }`}
+                    >
+                      {/* Row 1: Wall Title, Active Key Count & Enable Toggle */}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-baseline gap-1.5 min-w-0">
+                          <span className={`font-display text-xs font-bold tracking-[0.07em] uppercase whitespace-nowrap ${wall.accent}`}>
+                            {wall.label}
+                          </span>
+                          <span className="font-mono-tech text-[10px] text-[#454a52] whitespace-nowrap">
+                            {activeCount}/{Math.round(params.noteCount)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => updateWallKeyboard(wall.id, { enabled: !cfg.enabled })}
+                          className={`shrink-0 px-2 py-0.5 rounded-[2px] font-mono-tech text-[10px] font-semibold border cursor-pointer transition-colors ${
+                            cfg.enabled
+                              ? 'bg-[#1a1c1f] text-[#f3b64c] border-[#3d424a]'
+                              : 'bg-[#a6acb4] text-[#35393f] border-[#7c828a]'
+                          }`}
+                        >
+                          {cfg.enabled ? 'ON' : 'MUTE'}
+                        </button>
+                      </div>
+
+                      {/* Row 2: Octave & Key Mapping Selectors */}
+                      <div className="grid grid-cols-2 gap-2 min-w-0">
+                        <label className="flex flex-col gap-0.5 min-w-0">
+                          <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
+                            Octave
+                          </span>
+                          <select
+                            value={cfg.octaveOffset}
+                            disabled={!cfg.enabled}
+                            onChange={(e) =>
+                              updateWallKeyboard(wall.id, { octaveOffset: Number(e.target.value) })
+                            }
+                            className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
+                          >
+                            {[-2, -1, 0, 1, 2].map((oct) => (
+                              <option key={oct} value={oct}>
+                                {oct > 0 ? `+${oct} Oct` : oct === 0 ? '0 Oct' : `${oct} Oct`}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="flex flex-col gap-0.5 min-w-0">
+                          <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] leading-tight">
+                            Key Order
+                          </span>
+                          <select
+                            value={cfg.order}
+                            disabled={!cfg.enabled}
+                            onChange={(e) =>
+                              updateWallKeyboard(wall.id, { order: e.target.value as WallOrder })
+                            }
+                            className="w-full min-w-0 bg-[#181a1d] text-[#f3be59] font-mono-tech text-[10.5px] px-1.5 py-1 rounded-[2px] border border-[#555b63] cursor-pointer disabled:opacity-45"
+                          >
+                            <option value="asc">Low → Hi</option>
+                            <option value="desc">Hi → Low</option>
+                            <option value="center">Center</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      {/* Row 3: Quick Key Mask Presets */}
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#9fa5ad]/70 min-w-0">
+                        <span className="font-mono-tech text-[9.5px] font-semibold text-[#31353a] whitespace-nowrap">
+                          Keys
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5 flex-1 max-w-[140px]">
+                          <button
+                            type="button"
+                            disabled={!cfg.enabled}
+                            onClick={() =>
+                              updateWallKeyboard(wall.id, { activeKeys: new Array(16).fill(true) })
+                            }
+                            className="px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!cfg.enabled}
+                            onClick={() =>
+                              updateWallKeyboard(wall.id, {
+                                activeKeys: Array.from({ length: 16 }, (_, i) => i % 2 === 0),
+                              })
+                            }
+                            className="px-2 py-0.5 rounded-[2px] bg-[#b8bec5] hover:bg-[#cfd4da] border border-[#80868e] font-mono-tech text-[9.5px] font-semibold text-[#23262b] whitespace-nowrap text-center cursor-pointer disabled:opacity-40"
+                          >
+                            Triad
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Section 1: Clock, Pitch Quantizer & Physics Dynamics */}
           <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3">

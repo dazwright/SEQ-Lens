@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { PhysicsStateSnapshot } from '../engine/physicsSequencers';
-import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST } from '../engine/types';
+import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, WallId } from '../engine/types';
+import { midiToNoteName, quantizeNormalizedPitch } from '../engine/scales';
 import { VuMeter } from './VuMeter';
 
 interface MidiLensCanvasProps {
@@ -12,6 +13,7 @@ interface MidiLensCanvasProps {
   lastEvent: MidiNoteEvent | null;
   isPlaying: boolean;
   onCanvasImpulse: (normX: number, normY: number) => void;
+  onToggleWallKey: (wall: WallId, keyIdx: number) => void;
 }
 
 export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
@@ -23,6 +25,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
   lastEvent,
   isPlaying,
   onCanvasImpulse,
+  onToggleWallKey,
 }) => {
   const physicsCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rollCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -45,10 +48,45 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [params, getSnapshot, getUpcomingEvents, recentEventsRef]);
 
-  const handlePointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointer = (e: React.PointerEvent<HTMLCanvasElement>, isDown: boolean) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
+
+    if (params.engine === 'ricochet-chamber') {
+      const sideFrac = 38 / 620;
+      const topFrac = 28 / 250;
+      const keyCount = Math.max(1, Math.min(16, Math.round(params.noteCount)));
+
+      const inTop = ny <= topFrac && nx >= sideFrac && nx <= 1 - sideFrac;
+      const inBottom = ny >= 1 - topFrac && nx >= sideFrac && nx <= 1 - sideFrac;
+      const inLeft = nx <= sideFrac && ny >= topFrac && ny <= 1 - topFrac;
+      const inRight = nx >= 1 - sideFrac && ny >= topFrac && ny <= 1 - topFrac;
+
+      if (inTop || inBottom || inLeft || inRight) {
+        if (isDown) {
+          if (inTop) {
+            const pos01 = (nx - sideFrac) / (1 - 2 * sideFrac);
+            const idx = Math.max(0, Math.min(keyCount - 1, Math.floor(pos01 * keyCount)));
+            onToggleWallKey('top', idx);
+          } else if (inBottom) {
+            const pos01 = (nx - sideFrac) / (1 - 2 * sideFrac);
+            const idx = Math.max(0, Math.min(keyCount - 1, Math.floor(pos01 * keyCount)));
+            onToggleWallKey('bottom', idx);
+          } else if (inLeft) {
+            const pos01 = 1 - (ny - topFrac) / (1 - 2 * topFrac);
+            const idx = Math.max(0, Math.min(keyCount - 1, Math.floor(pos01 * keyCount)));
+            onToggleWallKey('left', idx);
+          } else if (inRight) {
+            const pos01 = 1 - (ny - topFrac) / (1 - 2 * topFrac);
+            const idx = Math.max(0, Math.min(keyCount - 1, Math.floor(pos01 * keyCount)));
+            onToggleWallKey('right', idx);
+          }
+        }
+        return;
+      }
+    }
+
     onCanvasImpulse(nx, ny);
   };
 
@@ -71,7 +109,9 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
               </span>
             </div>
             <span className="font-mono-tech text-[10px] text-[#8dc2ac] whitespace-nowrap shrink-0">
-              Click or drag to perturb
+              {params.engine === 'ricochet-chamber'
+                ? 'Click wall keys to toggle · Drag center'
+                : 'Click or drag to perturb'}
             </span>
           </div>
 
@@ -81,10 +121,10 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
             height={250}
             onPointerDown={(e) => {
               pointerDownRef.current = true;
-              handlePointer(e);
+              handlePointer(e, true);
             }}
             onPointerMove={(e) => {
-              if (pointerDownRef.current) handlePointer(e);
+              if (pointerDownRef.current) handlePointer(e, false);
             }}
             onPointerUp={() => (pointerDownRef.current = false)}
             onPointerLeave={() => (pointerDownRef.current = false)}
@@ -567,6 +607,152 @@ function drawPhysics(
       ctx.stroke();
 
       drawGlowOrb(ctx, bx, by, 8.5, '#fbbf24');
+      break;
+    }
+
+    case 'ricochet-chamber': {
+      const sideW = 38;
+      const topH = 28;
+      const innerX = sideW;
+      const innerY = topH;
+      const innerW = w - sideW * 2;
+      const innerH = h - topH * 2;
+      const keyCount = Math.max(1, Math.min(16, Math.round(params.noteCount)));
+
+      // Inner dark chamber floor border
+      ctx.strokeStyle = 'rgba(72, 126, 102, 0.38)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(innerX, innerY, innerW, innerH);
+
+      // Corner machined brass posts separating the 4 independent keyboards
+      ctx.fillStyle = '#18241f';
+      ctx.strokeStyle = '#3c5a4d';
+      ctx.lineWidth = 1;
+      const corners = [
+        [0, 0],
+        [w - sideW, 0],
+        [0, h - topH],
+        [w - sideW, h - topH],
+      ];
+      for (const [cx, cy] of corners) {
+        ctx.fillRect(cx + 1, cy + 1, sideW - 2, topH - 2);
+        ctx.strokeRect(cx + 1, cy + 1, sideW - 2, topH - 2);
+      }
+
+      const getWallKeyNoteName = (wall: WallId, keyIdx: number): string => {
+        const cfg = params.wallKeyboards[wall];
+        let orderedIdx = keyIdx;
+        if (cfg.order === 'desc') orderedIdx = keyCount - 1 - keyIdx;
+        else if (cfg.order === 'center' && keyCount > 1) {
+          const center = (keyCount - 1) * 0.5;
+          orderedIdx = Math.round(Math.abs(keyIdx - center) * 2);
+        }
+        const pitchNorm = keyCount > 1 ? Math.max(0, Math.min(1, orderedIdx / (keyCount - 1))) : 0;
+        const shiftedOct = Math.max(1, Math.min(6, Math.round(params.baseOctave) + cfg.octaveOffset));
+        const midi = quantizeNormalizedPitch(
+          pitchNorm,
+          params.rootNote,
+          params.scale,
+          shiftedOct,
+          Math.round(params.octaveRange),
+          keyCount
+        );
+        return midiToNoteName(midi);
+      };
+
+      const drawWallKey = (
+        wall: WallId,
+        keyIdx: number,
+        x: number,
+        y: number,
+        kw: number,
+        kh: number
+      ) => {
+        const cfg = params.wallKeyboards[wall];
+        const active = cfg.enabled && cfg.activeKeys[keyIdx];
+        const flash = snap.ricochetWallFlash[wall][keyIdx] ?? 0;
+        const isVert = wall === 'left' || wall === 'right';
+        const baseRgb = wall === 'top' || wall === 'bottom' ? '245, 166, 35' : '94, 234, 212';
+
+        if (!cfg.enabled) {
+          ctx.fillStyle = 'rgba(22, 28, 30, 0.72)';
+          ctx.fillRect(x + 1, y + 1, kw - 2, kh - 2);
+          ctx.strokeStyle = 'rgba(54, 66, 70, 0.45)';
+          ctx.strokeRect(x + 1, y + 1, kw - 2, kh - 2);
+          return;
+        }
+
+        if (!active) {
+          ctx.fillStyle = `rgba(18, 26, 24, ${0.85 - flash * 0.2})`;
+          ctx.fillRect(x + 1, y + 1, kw - 2, kh - 2);
+          ctx.strokeStyle = 'rgba(56, 80, 72, 0.35)';
+          ctx.strokeRect(x + 1, y + 1, kw - 2, kh - 2);
+          // Subtle muted crosshatch
+          ctx.strokeStyle = 'rgba(90, 110, 102, 0.25)';
+          ctx.beginPath();
+          ctx.moveTo(x + 3, y + 3);
+          ctx.lineTo(x + kw - 3, y + kh - 3);
+          ctx.stroke();
+          return;
+        }
+
+        ctx.fillStyle = `rgba(${baseRgb}, ${0.13 + flash * 0.72})`;
+        ctx.fillRect(x + 1, y + 1, kw - 2, kh - 2);
+        ctx.strokeStyle =
+          flash > 0.12 ? `rgba(255, 251, 235, ${0.45 + flash * 0.55})` : `rgba(${baseRgb}, 0.44)`;
+        ctx.lineWidth = flash > 0.12 ? 1.4 : 1;
+        ctx.strokeRect(x + 1, y + 1, kw - 2, kh - 2);
+
+        // Draw note name inside key if there is room
+        const canFitLabel = isVert ? kh >= 13 : kw >= 24;
+        if (canFitLabel) {
+          const noteLabel = getWallKeyNoteName(wall, keyIdx);
+          ctx.fillStyle = flash > 0.25 ? '#07100c' : 'rgba(226, 236, 230, 0.85)';
+          ctx.font = `600 ${isVert && kh < 18 ? 7.5 : 8.5}px "IBM Plex Mono"`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(noteLabel, x + kw * 0.5, y + kh * 0.5 + 0.5);
+        }
+      };
+
+      // Top & Bottom horizontal keyboards
+      const hKeyW = innerW / keyCount;
+      for (let i = 0; i < keyCount; i++) {
+        drawWallKey('top', i, innerX + i * hKeyW, 1, hKeyW, topH - 2);
+        drawWallKey('bottom', i, innerX + i * hKeyW, h - topH + 1, hKeyW, topH - 2);
+      }
+
+      // Left & Right vertical keyboards (key 0 at bottom -> key N-1 at top)
+      const vKeyH = innerH / keyCount;
+      for (let i = 0; i < keyCount; i++) {
+        const ky = innerY + innerH - (i + 1) * vKeyH;
+        drawWallKey('left', i, 1, ky, sideW - 2, vKeyH);
+        drawWallKey('right', i, w - sideW + 1, ky, sideW - 2, vKeyH);
+      }
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+
+      // Bouncing elastic balls & phosphor trails
+      const ballColors = ['#fde047', '#f59e0b', '#5eead4'];
+      snap.ricochetBalls.forEach((b, idx) => {
+        const col = ballColors[idx % ballColors.length];
+        if (b.trail.length > 1) {
+          for (let i = 1; i < b.trail.length; i++) {
+            const p0 = b.trail[i - 1];
+            const p1 = b.trail[i];
+            ctx.strokeStyle =
+              idx === 2
+                ? `rgba(94, 234, 212, ${p1.alpha * 0.55})`
+                : `rgba(251, 191, 36, ${p1.alpha * 0.55})`;
+            ctx.lineWidth = 2.2 * p1.alpha;
+            ctx.beginPath();
+            ctx.moveTo(p0.x * w, p0.y * h);
+            ctx.lineTo(p1.x * w, p1.y * h);
+            ctx.stroke();
+          }
+        }
+        drawGlowOrb(ctx, b.x * w, b.y * h, 6.8, col);
+      });
       break;
     }
   }
