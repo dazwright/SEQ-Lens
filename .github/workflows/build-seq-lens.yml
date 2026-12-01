@@ -17,7 +17,7 @@ env:
   PLUGIN_NAME: "SEQ Lens"
   COMPANY_NAME: "Daz Corp"
   BUNDLE_ID: "com.dazcorp.seqlens"
-  PLUGIN_VERSION: "1.0.0"
+  PLUGIN_VERSION_BASE: "1.1"
 
 jobs:
   build-macos:
@@ -29,10 +29,21 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Compute Incrementing Bundle Version (1.1.x)
+        run: |
+          # Keep AU patch byte strictly in 1..251 so macOS AudioComponentRegistrar
+          # recognizes every new build as an upgrade and flushes cached plugin UIs
+          BUILD_PATCH=$(( (GITHUB_RUN_NUMBER % 250) + 1 ))
+          PLUGIN_VERSION="${PLUGIN_VERSION_BASE}.${BUILD_PATCH}"
+          echo "BUILD_PATCH=${BUILD_PATCH}" >> "$GITHUB_ENV"
+          echo "PLUGIN_VERSION=${PLUGIN_VERSION}" >> "$GITHUB_ENV"
+          echo "Building SEQ Lens version ${PLUGIN_VERSION}"
+
       - name: Configure CMake (macOS Universal arm64 + x86_64)
         run: |
           cmake -S juce -B build-macos \
             -DCMAKE_BUILD_TYPE=Release \
+            -DSEQLENS_PATCH_VERSION="${BUILD_PATCH}" \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 
@@ -127,6 +138,7 @@ jobs:
           mkdir -p pkg-stage/au/Library/Audio/Plug-Ins/Components
           mkdir -p pkg-stage/vst3/Library/Audio/Plug-Ins/VST3
           mkdir -p pkg-stage/standalone/Applications
+          mkdir -p pkg-scripts/au
           mkdir -p pkg-resources
           mkdir -p pkg-out
 
@@ -134,8 +146,39 @@ jobs:
           cp -R "${ARTEFACTS}/VST3/${PLUGIN_NAME}.vst3" pkg-stage/vst3/Library/Audio/Plug-Ins/VST3/
           cp -R "${ARTEFACTS}/Standalone/${PLUGIN_NAME}.app" pkg-stage/standalone/Applications/
 
+          # Create AU postinstall script so macOS updates the bundle timestamp and
+          # flushes AudioComponentRegistrar immediately after installation
+          cat << 'EOF' > pkg-scripts/au/postinstall
+          #!/bin/bash
+          if [ -d "/Library/Audio/Plug-Ins/Components/SEQ Lens.component" ]; then
+            /usr/bin/touch "/Library/Audio/Plug-Ins/Components/SEQ Lens.component"
+          fi
+          /usr/bin/killall -9 AudioComponentRegistrar 2>/dev/null || true
+          exit 0
+          EOF
+          chmod 755 pkg-scripts/au/postinstall
+
+          # Disable macOS Installer bundle relocation on all three component packages.
+          # Without BundleIsRelocatable=False, Installer.app silently overwrites stale
+          # copies in ~/Downloads or Desktop instead of /Library/Audio/Plug-Ins/Components.
+          for COMP in au vst3 standalone; do
+            pkgbuild --analyze --root "pkg-stage/${COMP}" "pkg-out/${COMP}-components.plist"
+            python3 - "pkg-out/${COMP}-components.plist" << 'PYEOF'
+          import plistlib, sys
+          plist_path = sys.argv[1]
+          with open(plist_path, "rb") as f:
+              entries = plistlib.load(f)
+          for entry in entries:
+              entry["BundleIsRelocatable"] = False
+          with open(plist_path, "wb") as f:
+              plistlib.dump(entries, f)
+          PYEOF
+          done
+
           pkgbuild \
             --root pkg-stage/au \
+            --component-plist pkg-out/au-components.plist \
+            --scripts pkg-scripts/au \
             --identifier "${BUNDLE_ID}.au.pkg" \
             --version "${PLUGIN_VERSION}" \
             --install-location "/" \
@@ -143,6 +186,7 @@ jobs:
 
           pkgbuild \
             --root pkg-stage/vst3 \
+            --component-plist pkg-out/vst3-components.plist \
             --identifier "${BUNDLE_ID}.vst3.pkg" \
             --version "${PLUGIN_VERSION}" \
             --install-location "/" \
@@ -150,6 +194,7 @@ jobs:
 
           pkgbuild \
             --root pkg-stage/standalone \
+            --component-plist pkg-out/standalone-components.plist \
             --identifier "${BUNDLE_ID}.standalone.pkg" \
             --version "${PLUGIN_VERSION}" \
             --install-location "/" \
@@ -254,9 +299,18 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Compute Incrementing Bundle Version (1.1.x)
+        shell: pwsh
+        run: |
+          $patch = ($env:GITHUB_RUN_NUMBER % 250) + 1
+          $ver = "$env:PLUGIN_VERSION_BASE.$patch"
+          "BUILD_PATCH=$patch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PLUGIN_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building SEQ Lens version $ver"
+
       - name: Configure CMake (Windows x64 MSVC)
         run: |
-          cmake -S juce -B build-win -A x64
+          cmake -S juce -B build-win -A x64 -DSEQLENS_PATCH_VERSION="${{ env.BUILD_PATCH }}"
 
       - name: Build VST3 and Standalone
         run: |

@@ -8,7 +8,7 @@
     <title>SEQ Lens by Daz Corp</title>
     <organization>com.dazcorp</organization>
     <domains enable_localSystem="true"/>
-    <options customize="always" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <options customize="always" hostArchitectures="x86_64,arm64"/>
 
     <!-- Daz Corp branded sidebar artwork rendered in macOS Installer.app (Light & Dark Mode) -->
     <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>

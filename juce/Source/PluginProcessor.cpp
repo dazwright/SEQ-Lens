@@ -136,14 +136,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
 
+    // Shared human-readable formatters used by both DAW host automation and faceplate dial value pills
+    const auto pct01Attrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })
+        .withValueFromStringFunction([](const juce::String& s) {
+            const float parsed = s.trim().trimCharactersAtEnd("%").getFloatValue();
+            return parsed > 1.0f ? juce::jlimit(0.0f, 1.0f, parsed * 0.01f) : juce::jlimit(0.0f, 1.0f, parsed);
+        });
+    const auto bpmAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v)) + " bpm"; });
+    const auto speedAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(v, 2) + "x"; });
+    const auto gatePctAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) { return juce::String(juce::roundToInt(v)) + "%"; });
+    const auto baseOctAttrs = juce::AudioParameterIntAttributes()
+        .withStringFromValueFunction([](int v, int) { return "C" + juce::String(v); })
+        .withValueFromStringFunction([](const juce::String& s) {
+            return s.trim().trimCharactersAtStart("Cc").getIntValue();
+        });
+    const auto octRangeAttrs = juce::AudioParameterIntAttributes()
+        .withStringFromValueFunction([](int v, int) { return juce::String(v) + " oct"; });
+
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::sequencerEngine, "Sequencer Engine", SequencerEngineBank::getEngineNames(), 0));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         ParamIDs::syncToDaw, "DAW Tempo Sync", true));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::tempoBpm, "Free Tempo (BPM)", juce::NormalisableRange<float>(40.0f, 240.0f, 0.1f), 118.0f));
+        ParamIDs::tempoBpm, "Free Tempo (BPM)", juce::NormalisableRange<float>(40.0f, 240.0f, 1.0f), 118.0f, bpmAttrs));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::speedMult, "Physics Speed", juce::NormalisableRange<float>(0.25f, 4.0f, 0.01f, 0.6f), 1.0f));
+        ParamIDs::speedMult, "Physics Speed", juce::NormalisableRange<float>(0.25f, 4.0f, 0.05f, 0.6f), 1.0f, speedAttrs));
 
     // Note duration from rapid 1/64th plucks up to 4-bar sustained drones
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
@@ -156,37 +177,37 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::scaleType, "Musical Scale", ScaleQuantizer::getScaleNames(), 2));
     p.push_back(std::make_unique<juce::AudioParameterInt>(
-        ParamIDs::baseOctave, "Base Octave", 1, 6, 3));
+        ParamIDs::baseOctave, "Base Octave", 1, 6, 3, baseOctAttrs));
     p.push_back(std::make_unique<juce::AudioParameterInt>(
-        ParamIDs::octaveRange, "Octave Range", 1, 5, 2));
+        ParamIDs::octaveRange, "Octave Range", 1, 5, 2, octRangeAttrs));
 
     // Physics Engine Modifiers
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::physicsGravity, "Gravity / Drive", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.55f));
+        ParamIDs::physicsGravity, "Gravity / Drive", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.58f, pct01Attrs));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::physicsFriction, "Damping / Friction", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.22f));
+        ParamIDs::physicsFriction, "Damping / Friction", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.20f, pct01Attrs));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::physicsChaos, "Chaos / Jitter", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.35f));
+        ParamIDs::physicsChaos, "Chaos / Jitter", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.34f, pct01Attrs));
 
     // Articulation & Expression
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::gateLengthPct, "Gate Length (%)", juce::NormalisableRange<float>(5.0f, 150.0f, 1.0f), 75.0f));
+        ParamIDs::gateLengthPct, "Gate Length (%)", juce::NormalisableRange<float>(5.0f, 150.0f, 1.0f), 78.0f, gatePctAttrs));
     p.push_back(std::make_unique<juce::AudioParameterInt>(
-        ParamIDs::velocityBase, "Velocity", 1, 127, 96));
+        ParamIDs::velocityBase, "Velocity", 1, 127, 98));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::velocityVariety, "Velocity Variety", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.28f));
+        ParamIDs::velocityVariety, "Velocity Variety", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.28f, pct01Attrs));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         ParamIDs::accentMode, "Binary Accent Mode", false));
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::ratchetCount, "Ratchets", juce::StringArray{ "1x (Off)", "2x", "3x", "4x" }, 0));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::ratchetProb, "Ratchet Probability", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.30f));
+        ParamIDs::ratchetProb, "Ratchet Probability", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.22f, pct01Attrs));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::glideAmount, "Glide / Slide", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.20f));
+        ParamIDs::glideAmount, "Glide / Slide", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.18f, pct01Attrs));
 
     // Evolution & Loop Capture
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
-        ParamIDs::mutationRate, "Mutation / Evolution", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.18f));
+        ParamIDs::mutationRate, "Mutation / Evolution", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.18f, pct01Attrs));
     p.push_back(std::make_unique<juce::AudioParameterBool>(
         ParamIDs::loopFreeze, "Loop Capture Freeze", false));
     p.push_back(std::make_unique<juce::AudioParameterChoice>(

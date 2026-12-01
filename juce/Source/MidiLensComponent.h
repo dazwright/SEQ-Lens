@@ -201,7 +201,7 @@ private:
     void updatePhosphorTrails(const VisualSnapshot& snap);
     void recomputeUpcomingEvents(const LookaheadSnapshot& ctx);
     void refreshCachedWallLabels(const VisualSnapshot& snap, int keyCount);
-    static void ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel);
+    static void ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel, float backingScale);
 
     void paintPhysicsPanel(juce::Graphics& g, juce::Rectangle<float> panelBounds, const VisualSnapshot& snap);
     void paintPhysicsStage(juce::Graphics& g, juce::Rectangle<float> area, const VisualSnapshot& snap);

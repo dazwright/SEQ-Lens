@@ -44,6 +44,34 @@ AnalogLookAndFeel::AnalogLookAndFeel()
     setColour(juce::TooltipWindow::outlineColourId, juce::Colour(0xff565f6a));
 }
 
+AnalogLookAndFeel::~AnalogLookAndFeel()
+{
+    if (&juce::LookAndFeel::getDefaultLookAndFeel() == this)
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
+}
+
+/** Allocates centered square rotary dial bounds above a snug monospace readout pill. */
+juce::Slider::SliderLayout AnalogLookAndFeel::getSliderLayout(juce::Slider& slider)
+{
+    auto local = slider.getLocalBounds();
+    juce::Slider::SliderLayout layout;
+
+    if (slider.getTextBoxPosition() == juce::Slider::TextBoxBelow)
+    {
+        const int pillH = juce::jmin(18, juce::jmax(14, local.getHeight() / 5));
+        const int pillW = juce::jmin(local.getWidth() - 2, juce::jmax(58, slider.getTextBoxWidth()));
+        auto bottomBand = local.removeFromBottom(pillH);
+        layout.textBoxBounds = bottomBand.withSizeKeepingCentre(pillW, pillH);
+        layout.sliderBounds = local.reduced(0, 1);
+    }
+    else
+    {
+        layout.sliderBounds = local;
+    }
+
+    return layout;
+}
+
 void AnalogLookAndFeel::drawRotarySlider(juce::Graphics& g,
                                          int x, int y, int width, int height,
                                          float sliderPos,
@@ -52,8 +80,11 @@ void AnalogLookAndFeel::drawRotarySlider(juce::Graphics& g,
                                          juce::Slider& slider)
 {
     const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
-                                               static_cast<float>(width), static_cast<float>(height)).reduced(3.0f);
+                                               static_cast<float>(width), static_cast<float>(height)).reduced(2.0f);
     const float radius = juce::jmin(bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    if (radius < 6.0f)
+        return;
+
     const float cx = bounds.getCentreX();
     const float cy = bounds.getCentreY();
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
@@ -61,7 +92,7 @@ void AnalogLookAndFeel::drawRotarySlider(juce::Graphics& g,
     const bool enabled = slider.isEnabled();
     juce::Graphics::ScopedSaveState saved(g);
     if (!enabled)
-        g.setOpacity(0.36f);
+        g.setOpacity(0.35f);
 
     bool hasRange = false;
     float loNorm = sliderPos;
@@ -79,7 +110,12 @@ void AnalogLookAndFeel::drawRotarySlider(juce::Graphics& g,
         }
     }
 
-    // Engraved faceplate calibration ticks (11 major/minor marks)
+    const float knobR = radius * 0.69f;
+    const float tickInner = knobR + radius * 0.11f;
+    const float tickOuter = knobR + radius * 0.25f;
+    const float rangeArcR = knobR + radius * 0.15f;
+
+    // 1. Engraved radial faceplate calibration ticks (11 marks across 270 deg sweep)
     const int numTicks = 11;
     for (int i = 0; i < numTicks; ++i)
     {
@@ -87,92 +123,141 @@ void AnalogLookAndFeel::drawRotarySlider(juce::Graphics& g,
         const float tickAngle = rotaryStartAngle + t * (rotaryEndAngle - rotaryStartAngle)
                               - juce::MathConstants<float>::halfPi;
         const bool isMajor = (i == 0 || i == numTicks - 1 || i == 5);
-        const float innerR = radius * 0.84f;
-        const float outerR = isMajor ? radius * 1.00f : radius * 0.94f;
-        const bool isActive = enabled && (hasRange ? (t >= loNorm - 0.015f && t <= hiNorm + 0.015f)
-                                                   : (t <= sliderPos + 0.02f));
+        const float outerR = isMajor ? juce::jmin(radius, tickOuter + 1.8f) : tickOuter;
+        const bool inRange = hasRange && (t >= loNorm - 0.015f && t <= hiNorm + 0.015f);
+        const bool isActive = enabled && !hasRange && (t <= sliderPos + 0.02f);
 
-        g.setColour(isActive ? juce::Colour(0xffb85d12) : juce::Colour(0xff42464c));
-        g.drawLine(cx + std::cos(tickAngle) * innerR,
-                   cy + std::sin(tickAngle) * innerR,
-                   cx + std::cos(tickAngle) * outerR,
-                   cy + std::sin(tickAngle) * outerR,
-                   isMajor ? 1.8f : 1.15f);
+        g.setColour(!enabled ? juce::Colour(0xff6b7078)
+                  : inRange  ? juce::Colour(0xffb8530b)
+                  : isActive ? juce::Colour(0xffb85d12)
+                             : juce::Colour(0xff4a4f56));
+
+        juce::Path tickPath;
+        tickPath.startNewSubPath(cx + std::cos(tickAngle) * tickInner, cy + std::sin(tickAngle) * tickInner);
+        tickPath.lineTo(cx + std::cos(tickAngle) * outerR, cy + std::sin(tickAngle) * outerR);
+        g.strokePath(tickPath, juce::PathStrokeType(isMajor ? 1.8f : 1.1f,
+                                                    juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
     }
 
-    // Solid range bar arc covering the active right-drag randomized span
+    // 2. Solid copper-amber random range band when right-dragged
     if (hasRange && (hiNorm - loNorm) > 0.01f)
     {
         const float loAngle = rotaryStartAngle + loNorm * (rotaryEndAngle - rotaryStartAngle);
         const float hiAngle = rotaryStartAngle + hiNorm * (rotaryEndAngle - rotaryStartAngle);
-        const float arcR = radius * 0.89f;
 
         juce::Path backing;
-        backing.addCentredArc(cx, cy, arcR, arcR, 0.0f, loAngle, hiAngle, true);
-        g.setColour(juce::Colour(0xff2b1808).withAlpha(0.55f));
+        backing.addCentredArc(cx, cy, rangeArcR, rangeArcR, 0.0f, loAngle, hiAngle, true);
+        g.setColour(juce::Colour(0xff2b1808).withAlpha(0.45f));
         g.strokePath(backing, juce::PathStrokeType(6.0f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 
         juce::Path bar;
-        bar.addCentredArc(cx, cy, arcR, arcR, 0.0f, loAngle, hiAngle, true);
-        g.setColour(juce::Colour(0xffdf6d10));
-        g.strokePath(bar, juce::PathStrokeType(3.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
+        bar.addCentredArc(cx, cy, rangeArcR, rangeArcR, 0.0f, loAngle, hiAngle, true);
+        g.setColour(juce::Colour(0xffd96b12));
+        g.strokePath(bar, juce::PathStrokeType(4.2f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt));
 
-        // Crisp end caps on the range bar
-        auto drawEndCap = [&](float radAngle) {
+        // Dark endpoint dots matching RotaryKnob.tsx
+        auto drawEndDot = [&](float radAngle) {
             const float a = radAngle - juce::MathConstants<float>::halfPi;
-            g.setColour(juce::Colour(0xffffcf78));
-            g.drawLine(cx + std::cos(a) * (arcR - 2.6f), cy + std::sin(a) * (arcR - 2.6f),
-                       cx + std::cos(a) * (arcR + 2.6f), cy + std::sin(a) * (arcR + 2.6f), 1.6f);
+            const float ex = cx + std::cos(a) * rangeArcR;
+            const float ey = cy + std::sin(a) * rangeArcR;
+            g.setColour(juce::Colour(0xff231206));
+            g.fillEllipse(ex - 2.2f, ey - 2.2f, 4.4f, 4.4f);
         };
-        drawEndCap(loAngle);
-        drawEndCap(hiAngle);
+        drawEndDot(loAngle);
+        drawEndDot(hiAngle);
     }
 
-    const float knobR = radius * 0.74f;
-
-    // Cast drop shadow beneath aluminum skirt
+    // 3. Soft cast drop shadow beneath the knurled outer skirt
     g.setColour(juce::Colours::black.withAlpha(0.42f));
-    g.fillEllipse(cx - knobR + 2.0f, cy - knobR + 4.2f, knobR * 2.0f, knobR * 2.0f);
+    g.fillEllipse(cx - knobR + 0.5f, cy - knobR + 3.5f, knobR * 2.0f, knobR * 2.0f);
 
-    // Outer dark fluted skirt ring
-    juce::ColourGradient skirtGrad(juce::Colour(0xff52575e), cx - knobR * 0.5f, cy - knobR * 0.7f,
+    // 4. Dark knurled outer skirt (#32363b with #1f2124 hairline border)
+    juce::ColourGradient skirtGrad(juce::Colour(0xff3c4148), cx - knobR * 0.5f, cy - knobR * 0.7f,
                                    juce::Colour(0xff26292d), cx + knobR * 0.6f, cy + knobR * 0.8f, false);
     g.setGradientFill(skirtGrad);
     g.fillEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f);
+    g.setColour(juce::Colour(0xff1f2124));
+    g.drawEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f, 1.0f);
 
-    // Subtle radial knurl grooves around the skirt edge
-    const float capR = knobR * 0.85f;
-    g.setColour(juce::Colours::black.withAlpha(0.32f));
-    for (int k = 0; k < 20; ++k)
+    // 5. Machined Conical Brushed-Aluminum Cap matching CSS .aluminum-knob-cap conic-gradient
+    const float capR = juce::jmax(4.0f, knobR - 3.2f);
     {
-        const float ka = angle + static_cast<float>(k) * (juce::MathConstants<float>::twoPi / 20.0f);
-        g.drawLine(cx + std::cos(ka) * (capR + 0.5f), cy + std::sin(ka) * (capR + 0.5f),
-                   cx + std::cos(ka) * (knobR - 0.5f), cy + std::sin(ka) * (knobR - 0.5f), 0.9f);
+        juce::Graphics::ScopedSaveState capClip(g);
+        juce::Path capMask;
+        capMask.addEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+        g.reduceClipRegion(capMask);
+
+        // Conic metallic sheen table interpolated across 24 radial sectors (rotates with knob)
+        struct ConicStop { float deg; juce::uint32 argb; };
+        static constexpr ConicStop kStops[] = {
+            {   0.0f, 0xffeceff2 },
+            {  55.0f, 0xffb4b9c0 },
+            { 125.0f, 0xfff5f7f9 },
+            { 205.0f, 0xff8e949d },
+            { 285.0f, 0xffdde1e6 },
+            { 360.0f, 0xffeceff2 }
+        };
+
+        auto sampleConic = [](float deg) -> juce::Colour {
+            float wrapped = std::fmod(deg, 360.0f);
+            if (wrapped < 0.0f) wrapped += 360.0f;
+            for (int i = 0; i < 5; ++i)
+            {
+                if (wrapped >= kStops[i].deg && wrapped <= kStops[i + 1].deg)
+                {
+                    const float t = (wrapped - kStops[i].deg) / (kStops[i + 1].deg - kStops[i].deg);
+                    return juce::Colour(kStops[i].argb).interpolatedWith(juce::Colour(kStops[i + 1].argb), t);
+                }
+            }
+            return juce::Colour(0xffdde1e6);
+        };
+
+        constexpr int kSlices = 36;
+        const float sliceRad = juce::MathConstants<float>::twoPi / static_cast<float>(kSlices);
+        const float baseOffsetRad = angle + juce::degreesToRadians(35.0f) - juce::MathConstants<float>::halfPi;
+        const float bleedR = capR + 2.0f;
+
+        for (int s = 0; s < kSlices; ++s)
+        {
+            const float a0 = baseOffsetRad + static_cast<float>(s) * sliceRad;
+            const float a1 = a0 + sliceRad + 0.025f; // slight overlap eliminates anti-alias seams
+            const float degMid = (static_cast<float>(s) + 0.5f) * (360.0f / static_cast<float>(kSlices));
+
+            juce::Path wedge;
+            wedge.startNewSubPath(cx, cy);
+            wedge.lineTo(cx + std::cos(a0) * bleedR, cy + std::sin(a0) * bleedR);
+            wedge.lineTo(cx + std::cos(a1) * bleedR, cy + std::sin(a1) * bleedR);
+            wedge.closeSubPath();
+
+            g.setColour(sampleConic(degMid));
+            g.fillPath(wedge);
+        }
+
+        // Top specular rim & bottom depth bevel inside cap
+        juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.28f), cx, cy - capR,
+                                   juce::Colours::black.withAlpha(0.18f), cx, cy + capR, false);
+        g.setGradientFill(sheen);
+        g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
     }
 
-    // Machined brushed aluminum cap with top-left specular sweep
-    juce::ColourGradient metalGrad(juce::Colour(0xfff4f6f9), cx - capR * 0.65f, cy - capR * 0.65f,
-                                   juce::Colour(0xff8c929b), cx + capR * 0.75f, cy + capR * 0.75f, false);
-    metalGrad.addColour(0.42, juce::Colour(0xffd4d8de));
-    metalGrad.addColour(0.74, juce::Colour(0xffaeb4bc));
-    g.setGradientFill(metalGrad);
-    g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
-
-    // Concentric lathe-turned specular rings
-    g.setColour(juce::Colours::white.withAlpha(0.45f));
-    g.drawEllipse(cx - capR + 0.8f, cy - capR + 0.8f, (capR - 0.8f) * 2.0f, (capR - 0.8f) * 2.0f, 0.9f);
-    g.setColour(juce::Colours::white.withAlpha(0.24f));
-    g.drawEllipse(cx - capR * 0.68f, cy - capR * 0.68f, capR * 1.36f, capR * 1.36f, 0.75f);
-    g.setColour(juce::Colours::black.withAlpha(0.24f));
+    // Concentric lathe-turned inner highlight ring and machined outer bezel (#7c828b)
+    if (capR > 8.0f)
+    {
+        const float innerRingR = capR - 4.0f;
+        g.setColour(juce::Colours::white.withAlpha(0.42f));
+        g.drawEllipse(cx - innerRingR, cy - innerRingR, innerRingR * 2.0f, innerRingR * 2.0f, 0.9f);
+    }
+    g.setColour(juce::Colour(0xff7c828b));
     g.drawEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 1.0f);
 
-    // Engraved dark pointer notch
+    // 6. Bold rounded engraved dark pointer notch (#1a1c1e)
     juce::Path pointer;
-    const float pLen = capR * 0.64f;
+    const float pLen = juce::jmax(5.0f, capR * 0.70f);
     const float pW = 2.6f;
-    pointer.addRoundedRectangle(-pW * 0.5f, -capR + 2.0f, pW, pLen, 1.0f);
+    pointer.addRoundedRectangle(-pW * 0.5f, -capR + 2.5f, pW, pLen, 1.2f);
     pointer.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
-    g.setColour(juce::Colour(0xff191b1e));
+    g.setColour(juce::Colour(0xff1a1c1e));
     g.fillPath(pointer);
 }
 
@@ -181,7 +266,7 @@ juce::Label* AnalogLookAndFeel::createSliderTextBox(juce::Slider& slider)
     auto* l = juce::LookAndFeel_V4::createSliderTextBox(slider);
     l->setFont(makeMonoFont(10.5f, juce::Font::bold));
     l->setJustificationType(juce::Justification::centred);
-    l->setColour(juce::Label::textColourId, juce::Colour(0xff1e2124));
+    l->setColour(juce::Label::textColourId, juce::Colour(0xff1b1d20));
     l->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
     l->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
     l->getProperties().set("isSliderValuePill", true);
@@ -199,33 +284,46 @@ void AnalogLookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label)
     {
         bool rangeActive = false;
         bool parentEnabled = true;
-        if (const auto* parentSlider = dynamic_cast<const RangedRotarySlider*>(label.getParentComponent()))
+        juce::String displayText = label.getText();
+
+        if (auto* parentSlider = dynamic_cast<RangedRotarySlider*>(label.getParentComponent()))
         {
-            rangeActive = parentSlider->hasActiveRange();
             parentEnabled = parentSlider->isEnabled();
+            if (!parentEnabled)
+            {
+                displayText = juce::String::charToString(0x2014); // em-dash for inactive controls
+            }
+            else if (parentSlider->hasActiveRange())
+            {
+                rangeActive = true;
+                displayText = parentSlider->getFormattedRangeText();
+            }
         }
         else if (const auto* s = dynamic_cast<const juce::Slider*>(label.getParentComponent()))
         {
             parentEnabled = s->isEnabled();
+            if (!parentEnabled)
+                displayText = juce::String::charToString(0x2014);
         }
 
         juce::Graphics::ScopedSaveState saved(g);
         if (!parentEnabled)
-            g.setOpacity(0.36f);
+            g.setOpacity(0.42f);
 
-        const auto pill = bounds.reduced(3.0f, 1.0f);
-        g.setColour(rangeActive ? juce::Colour(0xffe6cfa8) : juce::Colour(0xffb8bdc4));
-        g.fillRoundedRectangle(pill, 2.5f);
+        const auto pill = bounds.reduced(2.0f, 0.5f);
+        g.setColour(rangeActive ? juce::Colour(0xfff4c98d).withAlpha(0.85f)
+                                : juce::Colour(0xffb8bdc3).withAlpha(0.75f));
+        g.fillRoundedRectangle(pill, 2.0f);
 
-        g.setColour(rangeActive ? juce::Colour(0xffc96d14) : juce::Colour(0xff8a9098));
-        g.drawRoundedRectangle(pill, 2.5f, 1.0f);
+        g.setColour(rangeActive ? juce::Colour(0xffb8621a) : juce::Colour(0xff8e949c));
+        g.drawRoundedRectangle(pill, 2.0f, 1.0f);
 
         if (!label.isBeingEdited())
         {
-            g.setColour(rangeActive ? juce::Colour(0xff783206) : juce::Colour(0xff1d2024));
+            g.setColour(rangeActive ? juce::Colour(0xff6c2b06) : juce::Colour(0xff1b1d20));
             g.setFont(makeMonoFont(10.0f, juce::Font::bold));
-            g.drawFittedText(label.getText(), pill.reduced(2.0f, 0.0f).toNearestInt(),
-                             juce::Justification::centred, 1, 0.85f);
+            g.drawFittedText(displayText, pill.reduced(3.0f, 0.0f).toNearestInt(),
+                             juce::Justification::centred, 1, 0.80f);
         }
         return;
     }

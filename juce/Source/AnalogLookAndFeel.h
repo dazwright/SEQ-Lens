@@ -38,6 +38,21 @@ public:
     bool hasActiveRange() const noexcept { return rangeEnabled && rangeActive; }
     float getRangeEndNormalized() const noexcept { return rangeEndNorm; }
 
+    /** Formats the active right-drag random span as compact "min–max" text for the readout pill. */
+    juce::String getFormattedRangeText()
+    {
+        const double baseNorm = valueToProportionOfLength(getValue());
+        const double loNorm = juce::jmin(baseNorm, static_cast<double>(rangeEndNorm));
+        const double hiNorm = juce::jmax(baseNorm, static_cast<double>(rangeEndNorm));
+        const double loVal = proportionOfLengthToValue(loNorm);
+        const double hiVal = proportionOfLengthToValue(hiNorm);
+
+        auto compact = [](juce::String s) {
+            return s.replace(" bpm", "").replace(" oct", "").trim();
+        };
+        return compact(getTextFromValue(loVal)) + juce::String::charToString(0x2013) + compact(getTextFromValue(hiVal));
+    }
+
     std::function<void(bool active, float normEnd)> onRangeChanged;
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -109,14 +124,17 @@ private:
 
 /**
  * 1970s Vintage Hi-Fi Brushed-Steel & Walnut Stereo LookAndFeel for Daz Corp SEQ Lens.
- * Completely overrides all JUCE widgets (rotary dials, value boxes, labels, combo boxes,
- * popup menus, hardware toggles, buttons, and tooltips) so hosts never fall back to
- * default JUCE LookAndFeel_V4 visuals.
+ * Completely overrides all JUCE widgets (rotary dials, slider layout, value boxes, labels,
+ * combo boxes, popup menus, hardware toggles, buttons, and tooltips) so hosts never fall back
+ * to default JUCE LookAndFeel_V4 visuals.
  */
 class AnalogLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     AnalogLookAndFeel();
+    ~AnalogLookAndFeel() override;
+
+    juce::Slider::SliderLayout getSliderLayout(juce::Slider& slider) override;
 
     void drawRotarySlider(juce::Graphics& g,
                           int x, int y, int width, int height,

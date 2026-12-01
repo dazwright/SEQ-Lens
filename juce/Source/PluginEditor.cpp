@@ -25,7 +25,11 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
       chordTrackComponent(p.getChordTrackBuffer(), p.apvts, p.getBeatPositionAtomic())
 {
     processorRef.setEditorOpen(true);
-    setLookAndFeel(&analogLnf);
+    // Register AnalogLookAndFeel as both the global default (safe via SharedResourcePointer) and editor LookAndFeel
+    juce::LookAndFeel::setDefaultLookAndFeel(sharedLnf.get());
+    setLookAndFeel(sharedLnf.get());
+    lensComponent.setLookAndFeel(sharedLnf.get());
+    chordTrackComponent.setLookAndFeel(sharedLnf.get());
     addAndMakeVisible(lensComponent);
 
     // Top Header Controls
@@ -154,6 +158,8 @@ SEQLensAudioProcessorEditor::~SEQLensAudioProcessorEditor()
         tooltipWindow->setLookAndFeel(nullptr);
         tooltipWindow.reset();
     }
+    lensComponent.setLookAndFeel(nullptr);
+    chordTrackComponent.setLookAndFeel(nullptr);
     setLookAndFeel(nullptr);
 }
 
@@ -164,7 +170,7 @@ void SEQLensAudioProcessorEditor::syncTooltipWindowState()
     if (enabled && tooltipWindow == nullptr)
     {
         tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 420);
-        tooltipWindow->setLookAndFeel(&analogLnf);
+        tooltipWindow->setLookAndFeel(sharedLnf.get());
     }
     else if (!enabled && tooltipWindow != nullptr)
     {
@@ -181,8 +187,12 @@ void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
 {
     addAndMakeVisible(target.slider);
     target.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    target.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f,
+                                      juce::MathConstants<float>::pi * 2.75f,
+                                      true);
     target.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 17);
-    target.slider.setTextValueSuffix(suffix);
+    if (suffix.isNotEmpty())
+        target.slider.setTextValueSuffix(suffix);
 
     if (rangeSlotIndex >= 0)
     {
@@ -204,6 +214,12 @@ void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
 
     target.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         processorRef.apvts, paramId, target.slider);
+
+    if (auto* rangedParam = processorRef.apvts.getParameter(paramId))
+    {
+        const double defaultDenorm = static_cast<double>(rangedParam->convertFrom0to1(rangedParam->getDefaultValue()));
+        target.slider.setDoubleClickReturnValue(true, defaultDenorm);
+    }
 }
 
 void SEQLensAudioProcessorEditor::setupCombo(LabeledCombo& target,
@@ -268,6 +284,7 @@ void SEQLensAudioProcessorEditor::setKnobEnabled(LabeledKnob& target, bool enabl
 {
     target.slider.setEnabled(enabled);
     target.slider.setInterceptsMouseClicks(enabled, enabled);
+    target.slider.repaint();
     target.label.setAlpha(enabled ? 1.0f : 0.36f);
 }
 
@@ -589,14 +606,21 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
     }
 }
 
-void SEQLensAudioProcessorEditor::rebuildChassisBackground()
+/** Renders the static walnut cheeks, brushed steel faceplate, screws, and nameplate at Retina backing scale. */
+void SEQLensAudioProcessorEditor::rebuildChassisBackground(float backingScale)
 {
     const auto full = getLocalBounds();
     if (full.getWidth() <= 0 || full.getHeight() <= 0)
         return;
 
-    chassisBgCache = juce::Image(juce::Image::RGB, full.getWidth(), full.getHeight(), false);
+    const float scale = juce::jlimit(1.0f, 3.0f, backingScale);
+    chassisBgScale = scale;
+    const int pxW = juce::jmax(1, juce::roundToInt(static_cast<float>(full.getWidth()) * scale));
+    const int pxH = juce::jmax(1, juce::roundToInt(static_cast<float>(full.getHeight()) * scale));
+
+    chassisBgCache = juce::Image(juce::Image::RGB, pxW, pxH, false);
     juce::Graphics g(chassisBgCache);
+    g.addTransform(juce::AffineTransform::scale(scale));
 
     const int cheekW = 24;
     AnalogLookAndFeel::drawWalnutSideCheek(g, full.withWidth(cheekW), true);
@@ -629,11 +653,20 @@ void SEQLensAudioProcessorEditor::rebuildChassisBackground()
 
 void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    if (chassisBgCache.isNull() || chassisBgCache.getWidth() != getWidth() || chassisBgCache.getHeight() != getHeight())
-        rebuildChassisBackground();
+    const float currentScale = juce::jlimit(1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const int expectedW = juce::jmax(1, juce::roundToInt(static_cast<float>(getWidth()) * currentScale));
+    const int expectedH = juce::jmax(1, juce::roundToInt(static_cast<float>(getHeight()) * currentScale));
+
+    if (chassisBgCache.isNull()
+        || chassisBgCache.getWidth() != expectedW
+        || chassisBgCache.getHeight() != expectedH
+        || std::abs(chassisBgScale - currentScale) > 0.05f)
+    {
+        rebuildChassisBackground(currentScale);
+    }
 
     if (chassisBgCache.isValid())
-        g.drawImageAt(chassisBgCache, 0, 0);
+        g.drawImage(chassisBgCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 
     // Recessed Ricochet 4-Wall Perimeter Keyboards panel
     if (showRicochetPanel && !ricochetPanelBounds.isEmpty())
@@ -877,7 +910,8 @@ void SEQLensAudioProcessorEditor::resized()
     sec3Bottom.removeFromLeft(c3Gap);
     placeBottomCombo(voicingCombo,   sec3Bottom);
 
-    rebuildChassisBackground();
+    // Invalidate cached chassis image so paint() re-renders at the exact display backing scale
+    chassisBgCache = {};
 }
 
 } // namespace dazcorp

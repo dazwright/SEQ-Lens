@@ -1329,15 +1329,22 @@ void MidiLensComponent::refreshCachedWallLabels(const VisualSnapshot& snap, int 
     }
 }
 
-void MidiLensComponent::ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel)
+/** Renders the backlit 1970s VU meter dial face into an offscreen cache at physical Retina resolution. */
+void MidiLensComponent::ensureVuDialCache(juce::Image& cache, int w, int h, bool isVel, float backingScale)
 {
     if (w <= 4 || h <= 4)
         return;
-    if (cache.isValid() && cache.getWidth() == w && cache.getHeight() == h)
+
+    const float scale = juce::jlimit(1.0f, 3.0f, backingScale);
+    const int pxW = juce::jmax(1, juce::roundToInt(static_cast<float>(w) * scale));
+    const int pxH = juce::jmax(1, juce::roundToInt(static_cast<float>(h) * scale));
+
+    if (cache.isValid() && cache.getWidth() == pxW && cache.getHeight() == pxH)
         return;
 
-    cache = juce::Image(juce::Image::ARGB, w, h, true);
+    cache = juce::Image(juce::Image::ARGB, pxW, pxH, true);
     juce::Graphics g(cache);
+    g.addTransform(juce::AffineTransform::scale(scale));
     const auto dialArea = juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
 
     // Warm incandescent 1970s amber-cream backlit meter face
@@ -1412,9 +1419,10 @@ void MidiLensComponent::paintAnalogVu(juce::Graphics& g, juce::Rectangle<float> 
     const bool isVel = (label == "MIDI VEL");
 
     const auto dialInt = dialArea.toNearestInt();
-    ensureVuDialCache(dialCache, dialInt.getWidth(), dialInt.getHeight(), isVel);
+    const float backingScale = juce::jlimit(1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    ensureVuDialCache(dialCache, dialInt.getWidth(), dialInt.getHeight(), isVel, backingScale);
     if (dialCache.isValid())
-        g.drawImageAt(dialCache, dialInt.getX(), dialInt.getY());
+        g.drawImage(dialCache, dialInt.toFloat(), juce::RectanglePlacement::stretchToFit);
 
     const float pivotX = dialArea.getCentreX();
     const float pivotY = dialArea.getBottom() + dialArea.getHeight() * 0.16f;

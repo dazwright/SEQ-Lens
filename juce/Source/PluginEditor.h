@@ -86,10 +86,11 @@ private:
     void updateRangeSummaryButton();
     void updateWallControlStates();
     void clearAllParameterRanges();
-    void rebuildChassisBackground();
+    void rebuildChassisBackground(float backingScale);
 
     SEQLensAudioProcessor& processorRef;
-    AnalogLookAndFeel analogLnf;
+    /** Shared LookAndFeel instance registered both globally and per-editor so AU hosts never fall back to default JUCE styling. */
+    juce::SharedResourcePointer<AnalogLookAndFeel> sharedLnf;
 
     MidiLensComponent lensComponent;
 
@@ -144,6 +145,7 @@ private:
 
     // Cached panel geometry computed in resized() and painted in paint()
     juce::Image chassisBgCache;
+    float chassisBgScale = 1.0f;
     int headerDividerY = 54;
     bool showRicochetPanel = false;
     bool showChordPanel = false;

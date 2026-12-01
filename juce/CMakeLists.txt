@@ -8,7 +8,10 @@
 
 cmake_minimum_required(VERSION 3.22)
 
-project(SEQLens VERSION 1.0.0 LANGUAGES C CXX)
+# Patch version can be overridden by CI (-DSEQLENS_PATCH_VERSION=N) so macOS
+# AudioComponentRegistrar always invalidates cached Audio Unit UI bundles on upgrade
+set(SEQLENS_PATCH_VERSION "0" CACHE STRING "Patch version for AU/VST3 cache invalidation")
+project(SEQLens VERSION 1.1.${SEQLENS_PATCH_VERSION} LANGUAGES C CXX)
 
 # Enforce C++17 across all compilers without vendor-specific extensions
 set(CMAKE_CXX_STANDARD 17)
@@ -60,6 +63,7 @@ juce_add_plugin(SEQLens
     FORMATS ${SEQLENS_FORMATS}
     PRODUCT_NAME "SEQ Lens"
     AU_MAIN_TYPE kAudioUnitType_MIDIProcessor
+    AU_EXPORT_PREFIX SEQLensAU
     VST3_CATEGORIES "Fx" "Tools" "Generator"
     ${SEQLENS_ICON_ARGS}
 )
