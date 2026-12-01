@@ -26,10 +26,10 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
 {
     processorRef.setEditorOpen(true);
     // Register AnalogLookAndFeel as both the global default (safe via SharedResourcePointer) and editor LookAndFeel
-    juce::LookAndFeel::setDefaultLookAndFeel(sharedLnf.get());
-    setLookAndFeel(sharedLnf.get());
-    lensComponent.setLookAndFeel(sharedLnf.get());
-    chordTrackComponent.setLookAndFeel(sharedLnf.get());
+    juce::LookAndFeel::setDefaultLookAndFeel(&sharedLnf.get());
+    setLookAndFeel(&sharedLnf.get());
+    lensComponent.setLookAndFeel(&sharedLnf.get());
+    chordTrackComponent.setLookAndFeel(&sharedLnf.get());
     addAndMakeVisible(lensComponent);
 
     // Top Header Controls
@@ -170,7 +170,7 @@ void SEQLensAudioProcessorEditor::syncTooltipWindowState()
     if (enabled && tooltipWindow == nullptr)
     {
         tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 420);
-        tooltipWindow->setLookAndFeel(sharedLnf.get());
+        tooltipWindow->setLookAndFeel(&sharedLnf.get());
     }
     else if (!enabled && tooltipWindow != nullptr)
     {
