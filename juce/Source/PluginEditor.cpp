@@ -1,8 +1,17 @@
+/**
+ * @file PluginEditor.cpp
+ * @brief Implementation of the SEQ Lens brushed-steel stereo faceplate editor,
+ *        context-aware tooltips, dynamic control dimming, and responsive layout.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #include "PluginEditor.h"
 #include "ScaleQuantizer.h"
 
 namespace dazcorp {
 
+/** Constructs all faceplate widgets, APVTS attachments, and context tooltips. */
 SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& p)
     : AudioProcessorEditor(&p),
       processorRef(p),
@@ -17,10 +26,15 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
 {
     processorRef.setEditorOpen(true);
     setLookAndFeel(&analogLnf);
-    tooltipWindow.setLookAndFeel(&analogLnf);
     addAndMakeVisible(lensComponent);
 
     // Top Header Controls
+    tooltipsToggle.getProperties().set("checkboxStyle", true);
+    addAndMakeVisible(tooltipsToggle);
+    tooltipsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        p.apvts, "showTooltips", tooltipsToggle);
+    tooltipsToggle.onClick = [this] { syncTooltipWindowState(); };
+
     setupCombo(engineCombo,   "sequencerEngine", "SEQUENCER", SequencerEngineBank::getEngineNames());
     engineCombo.label.setJustificationType(juce::Justification::centredRight);
 
@@ -125,6 +139,7 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
     updateWallControlStates();
     updateRangeSummaryButton();
     updateContextTooltips();
+    syncTooltipWindowState();
 
     setResizable(true, true);
     setResizeLimits(980, 660, 1560, 1040);
@@ -134,8 +149,28 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
 SEQLensAudioProcessorEditor::~SEQLensAudioProcessorEditor()
 {
     processorRef.setEditorOpen(false);
-    tooltipWindow.setLookAndFeel(nullptr);
+    if (tooltipWindow != nullptr)
+    {
+        tooltipWindow->setLookAndFeel(nullptr);
+        tooltipWindow.reset();
+    }
     setLookAndFeel(nullptr);
+}
+
+/** Creates or destroys the editor TooltipWindow to match the Tooltips checkbox state. */
+void SEQLensAudioProcessorEditor::syncTooltipWindowState()
+{
+    const bool enabled = tooltipsToggle.getToggleState();
+    if (enabled && tooltipWindow == nullptr)
+    {
+        tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 420);
+        tooltipWindow->setLookAndFeel(&analogLnf);
+    }
+    else if (!enabled && tooltipWindow != nullptr)
+    {
+        tooltipWindow->setLookAndFeel(nullptr);
+        tooltipWindow.reset();
+    }
 }
 
 void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
@@ -285,6 +320,10 @@ void SEQLensAudioProcessorEditor::clearAllParameterRanges()
     updateRangeSummaryButton();
 }
 
+/**
+ * Updates visibility of expandable panels (Ricochet 4-Wall & Chord Grid) and
+ * dims physics knobs that are unused by the currently selected sequencer engine.
+ */
 void SEQLensAudioProcessorEditor::updateControlAvailability()
 {
     const bool syncDaw = syncDawToggle.getToggleState();
@@ -312,25 +351,25 @@ void SEQLensAudioProcessorEditor::updateControlAvailability()
 
     switch (engine)
     {
-        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::FlywheelRegister:
             useGravity = false;
             break;
-        case SequencerEngineType::RozetaPendulum:
+        case SequencerEngineType::DoublePendulum:
             useChaos = false;
             break;
-        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::BallisticRails:
             useFriction = false;
             useChaos = false;
             break;
-        case SequencerEngineType::HapaxVector:
+        case SequencerEngineType::LissajousLoom:
             useFriction = false;
             break;
-        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::PlanetaryGears:
             useGravity = false;
             useFriction = false;
             useChaos = false;
             break;
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::MarkovWeb:
             useGravity = false;
             useFriction = false;
             break;
@@ -343,6 +382,7 @@ void SEQLensAudioProcessorEditor::updateControlAvailability()
     setKnobEnabled(chaosKnob, useChaos);
 }
 
+/** Refreshes context-aware hover tooltips for every dial, switch, and menu on the faceplate. */
 void SEQLensAudioProcessorEditor::updateContextTooltips()
 {
     const auto engine = static_cast<SequencerEngineType>(juce::jmax(0, engineCombo.box.getSelectedItemIndex()));
@@ -366,7 +406,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
     juce::String engTip, gravTip, fricTip, chaosTip, notesTip, speedTip;
     switch (engine)
     {
-        case SequencerEngineType::ReneCartesian:
+        case SequencerEngineType::VectorPlane:
             engTip   = "Vector Plane: Magnetic cursor orbits a 4x4 Cartesian pitch matrix.";
             gravTip  = "Gravity: Magnetic spring attraction pulling the cursor toward center. Right-drag for random range.";
             fricTip  = "Damping: Viscous drag calming orbital cursor velocity. Right-drag for random range.";
@@ -374,15 +414,15 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized scale degrees mapped across the 16 matrix cells. Right-drag for random range.";
             speedTip = "Speed: Scales cursor velocity and clock step rate. Right-drag for random range.";
             break;
-        case SequencerEngineType::MarblesGravity:
-            engTip   = "Galton Drop: Weighted balls fall through a pinboard into 16 pitch-memory bins.";
-            gravTip  = "Gravity: Downward acceleration on falling marbles. Right-drag for random range.";
+        case SequencerEngineType::GaltonDrop:
+            engTip   = "Galton Drop: Weighted spheres fall through a pinboard into 16 pitch-memory bins.";
+            gravTip  = "Gravity: Downward acceleration on falling spheres. Right-drag for random range.";
             fricTip  = "Damping: Absorbs bounce energy on peg and wall collisions. Right-drag for random range.";
             chaosTip = "Chaos: Lateral peg scatter and memory-bin overwrite probability. Right-drag for random range.";
             notesTip = "Notes: Active memory loop length and scale degree pool. Right-drag for random range.";
-            speedTip = "Speed: Accelerates marble drop physics and clock playback. Right-drag for random range.";
+            speedTip = "Speed: Accelerates sphere drop physics and clock playback. Right-drag for random range.";
             break;
-        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::FlywheelRegister:
             engTip   = "Flywheel Register: Rotating 16-bit magnetic shift register under a read head.";
             gravTip  = "Gravity (Inactive): Not used by Flywheel Register.";
             fricTip  = "Damping: Rotational stabilization pulling the flywheel toward target speed. Right-drag for random range.";
@@ -390,7 +430,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized scale note pool decoded from the register byte. Right-drag for random range.";
             speedTip = "Speed: Rotor angular velocity and shift-register clock speed. Right-drag for random range.";
             break;
-        case SequencerEngineType::RozetaPendulum:
+        case SequencerEngineType::DoublePendulum:
             engTip   = "Double Pendulum: Coupled Lagrangian two-arm pendulum triggering on center-axis crossings.";
             gravTip  = "Gravity: Gravitational pull driving faster, punchier pendulum swings. Right-drag for random range.";
             fricTip  = "Damping: Pivot friction to calm chaotic high-energy flips. Right-drag for random range.";
@@ -398,7 +438,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized scale degrees spanned by lower bob height. Right-drag for random range.";
             speedTip = "Speed: Scales pendulum simulation speed and clock stepping. Right-drag for random range.";
             break;
-        case SequencerEngineType::WotjaDrift:
+        case SequencerEngineType::GravityFlock:
             engTip   = "Gravity Flock: Eight harmonic particles drifting around six attractor wells.";
             gravTip  = "Gravity: Pull drawing particles closer to their harmonic wells. Right-drag for random range.";
             fricTip  = "Damping: Orbital drag smoothing drift velocity. Right-drag for random range.";
@@ -406,7 +446,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Scale degrees mapped vertically across the drift field. Right-drag for random range.";
             speedTip = "Speed: Multiplies particle orbital velocity and step cadence. Right-drag for random range.";
             break;
-        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::BallisticRails:
             engTip   = "Ballistic Rails: Four kinetic runners ricocheting between elastic bumpers.";
             gravTip  = "Gravity: Drives runner travel velocity along all four lanes. Right-drag for random range.";
             fricTip  = "Damping (Inactive): Not used by Ballistic Rails — rebounds stay elastic.";
@@ -414,7 +454,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized note pool distributed along the four rails. Right-drag for random range.";
             speedTip = "Speed: Scales runner speed and step rate. Right-drag for random range.";
             break;
-        case SequencerEngineType::PlayChanceGrid:
+        case SequencerEngineType::RippleTank:
             engTip   = "Ripple Tank: 4x4 elastic membrane propagating ripples across neighboring cells.";
             gravTip  = "Gravity: Membrane spring tension for faster wave propagation. Right-drag for random range.";
             fricTip  = "Damping: Wave decay rate controlling how long ripples resonate. Right-drag for random range.";
@@ -422,7 +462,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized scale degrees mapped to wave peak elevation. Right-drag for random range.";
             speedTip = "Speed: Scales wave propagation and step clock speed. Right-drag for random range.";
             break;
-        case SequencerEngineType::HapaxVector:
+        case SequencerEngineType::LissajousLoom:
             engTip   = "Lissajous Loom: Dual harmonic phase oscillators tracing continuous vector ribbons.";
             gravTip  = "Gravity: Horizontal harmonic frequency shaping pitch contour sweeps. Right-drag for random range.";
             fricTip  = "Damping (Inactive): Not used by Lissajous Loom — ribbons remain lossless.";
@@ -430,7 +470,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Quantized note range spanned by the vector ribbon. Right-drag for random range.";
             speedTip = "Speed: Multiplies Lissajous sweep speed and step rate. Right-drag for random range.";
             break;
-        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::PlanetaryGears:
             engTip   = "Planetary Gears: Concentric Euclidean striker rings distributing even rhythmic pulses.";
             gravTip  = "Gravity (Inactive): Not used by Planetary Gears — Euclidean pulses are geometric.";
             fricTip  = "Damping (Inactive): Not used by Planetary Gears — gear speed stays clock-locked.";
@@ -438,7 +478,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             notesTip = "Notes: Sets Euclidean cycle step count and scale degree pool. Right-drag for random range.";
             speedTip = "Speed: Multiplies gear rotation and rhythmic pulse rate. Right-drag for random range.";
             break;
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::MarkovWeb:
             engTip   = "Markov Web: Probabilistic 8-node spring-filament state graph.";
             gravTip  = "Gravity (Inactive): Not used by Markov Web.";
             fricTip  = "Damping (Inactive): Not used by Markov Web.";
@@ -457,6 +497,7 @@ void SEQLensAudioProcessorEditor::updateContextTooltips()
             break;
     }
 
+    tooltipsToggle.setTooltip("Tooltips: Check to show context-aware hover help popups for all faceplate controls.");
     setComboTip(engineCombo, engTip);
     clearRangesButton.setTooltip("Clear All Parameter Ranges: Removes every active right-click randomization arc.");
 
@@ -665,6 +706,8 @@ void SEQLensAudioProcessorEditor::resized()
     engineCombo.box.setBounds(headerRow.removeFromRight(226).reduced(0, 4));
     headerRow.removeFromRight(6);
     engineCombo.label.setBounds(headerRow.removeFromRight(80).reduced(0, 6));
+    headerRow.removeFromRight(12);
+    tooltipsToggle.setBounds(headerRow.removeFromRight(80).reduced(0, 6));
 
     // Calculate vertical heights cleanly so everything fits harmoniously
     const int availH = area.getHeight();

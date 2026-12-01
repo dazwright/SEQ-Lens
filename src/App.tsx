@@ -1,3 +1,9 @@
+/**
+ * Top-level SEQ Lens Web Studio application component.
+ * Orchestrates the 1970s brushed-steel hardware faceplate UI, 60fps physics
+ * simulation & Web Audio scheduler loop, expandable Follow Chords grid,
+ * Ricochet Chamber 4-wall keyboard customizer, and JUCE source export modal.
+ */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Code2, Play, RotateCcw, Square } from 'lucide-react';
 import {
@@ -31,7 +37,7 @@ import { ToggleSwitch } from './components/ToggleSwitch';
 import { MidiLensCanvas } from './components/MidiLensCanvas';
 import { ChordTrackGrid } from './components/ChordTrackGrid';
 import { CodeExportModal } from './components/CodeExportModal';
-import { ControlTooltip } from './components/ControlTooltip';
+import { ControlTooltip, TooltipSettingsProvider } from './components/ControlTooltip';
 import {
   getDialTooltip,
   getSequencerTooltip,
@@ -39,11 +45,29 @@ import {
   getWallControlTooltips,
 } from './engine/tooltips';
 
+/** O(1) lookup map from progression preset ID to its definition. */
 const CHORD_PRESET_BY_ID = new Map(CHORD_PROGRESSION_PRESETS.map((p) => [p.id, p]));
 
+const TOOLTIPS_STORAGE_KEY = 'seqlens_tooltips_enabled';
+
+/** Reads the user's persisted tooltip preference from localStorage, defaulting to enabled. */
+function readStoredTooltipsEnabled(): boolean {
+  try {
+    const raw = window.localStorage.getItem(TOOLTIPS_STORAGE_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore storage access errors in restricted iframe sandboxes
+  }
+  return true;
+}
+
+/** Main interactive SEQ Lens plugin preview host and faceplate UI. */
 export default function App() {
+  // Core sequencer parameter state & transport flags
   const [params, setParams] = useState<SeqLensParams>(DEFAULT_PARAMS);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  // Throttled UI telemetry synced ~20 Hz from the physics & audio engine
   const [vuLevel, setVuLevel] = useState(0);
   const [lastEvent, setLastEvent] = useState<MidiNoteEvent | null>(null);
   const [loopInfo, setLoopInfo] = useState({ captured: 0, progress: 0 });
@@ -52,7 +76,19 @@ export default function App() {
   const [selectedChordPresetId, setSelectedChordPresetId] = useState('');
   const [sampledValues, setSampledValues] = useState<Partial<Record<RangeableParamKey, number>>>({});
   const [showCodeModal, setShowCodeModal] = useState(false);
+  const [tooltipsEnabled, setTooltipsEnabled] = useState<boolean>(readStoredTooltipsEnabled);
 
+  /** Updates the global tooltips toggle and persists the preference in localStorage. */
+  const handleToggleTooltips = useCallback((checked: boolean) => {
+    setTooltipsEnabled(checked);
+    try {
+      window.localStorage.setItem(TOOLTIPS_STORAGE_KEY, String(checked));
+    } catch {
+      // Ignore storage access errors in restricted iframe sandboxes
+    }
+  }, []);
+
+  // Mutable refs allow the 60fps requestAnimationFrame loop to read fresh state without re-subscribing
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
@@ -69,12 +105,15 @@ export default function App() {
     audioRef.current = new AnalogSynthAndMidi();
   }
 
+  /** Rolling ring of recently emitted MIDI note events rendered on the past half of the MIDI Lens. */
   const recentEventsRef = useRef<MidiNoteEvent[]>([]);
 
+  /** Updates a single top-level field on `SeqLensParams`. */
   const updateParam = useCallback(<K extends keyof SeqLensParams>(key: K, value: SeqLensParams[K]) => {
     setParams((prev) => ({ ...prev, [key]: value }));
   }, []);
 
+  /** Assigns or clears the secondary random-range endpoint for a right-dragged rotary dial. */
   const updateRange = useCallback((key: RangeableParamKey, end: number | undefined) => {
     setParams((prev) => {
       const nextRanges = { ...prev.paramRanges };
@@ -87,6 +126,7 @@ export default function App() {
     });
   }, []);
 
+  /** Patches configuration (enabled, octaveOffset, order, activeKeys) on one Ricochet Chamber wall. */
   const updateWallKeyboard = useCallback((wall: WallId, patch: Partial<WallKeyboardConfig>) => {
     setParams((prev) => ({
       ...prev,
@@ -100,6 +140,7 @@ export default function App() {
     }));
   }, []);
 
+  /** Toggles an individual key on or off when clicked directly on a Ricochet Chamber wall. */
   const handleToggleWallKey = useCallback((wall: WallId, keyIdx: number) => {
     setParams((prev) => {
       const curr = prev.wallKeyboards[wall];
@@ -118,6 +159,7 @@ export default function App() {
     });
   }, []);
 
+  /** Toggles Follow Chords mode and expands/collapses the chord progression grid accordingly. */
   const handleToggleChordFollow = useCallback(() => {
     setParams((prev) => {
       const nextEnabled = !prev.chordFollowEnabled;
@@ -126,6 +168,7 @@ export default function App() {
     });
   }, []);
 
+  /** Populates the chord grid from a popular progression preset transposed to the current Root key. */
   const handleSelectChordPreset = useCallback((presetId: string) => {
     const preset = CHORD_PRESET_BY_ID.get(presetId);
     if (!preset) return;
@@ -136,6 +179,7 @@ export default function App() {
     }));
   }, []);
 
+  /** Updates the global Root note and automatically re-transposes any active progression preset. */
   const handleChangeRootNote = useCallback(
     (nextRoot: number) => {
       setParams((prev) => {
@@ -153,6 +197,7 @@ export default function App() {
     [selectedChordPresetId]
   );
 
+  /** Changes the chord grid length (8, 16, or 32 bars), rebuilding presets or clamping custom chords. */
   const handleChangeChordBars = useCallback(
     (nextBars: ChordGridBars) => {
       setParams((prev) => {
@@ -183,11 +228,13 @@ export default function App() {
     [selectedChordPresetId]
   );
 
+  /** Applies manual chord grid edits and switches the preset dropdown back to Custom. */
   const handleChangeChords = useCallback((nextChords: ChordBlock[]) => {
     setSelectedChordPresetId('');
     setParams((prev) => ({ ...prev, chords: nextChords }));
   }, []);
 
+  // Forward monitor volume dial updates to the Web Audio master gain node
   useEffect(() => {
     audioRef.current?.setMasterVolume(params.masterVolume);
   }, [params.masterVolume]);
@@ -234,6 +281,7 @@ export default function App() {
         setLastEvent(newEvents[newEvents.length - 1]);
       }
 
+      // Sync React HUD telemetry (VU needle, loop progress, chord playhead, sampled range dots) at 20 Hz
       uiSyncAccum += dt;
       if (uiSyncAccum >= 0.05) {
         uiSyncAccum = 0;
@@ -252,6 +300,7 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  /** Starts or stops the preview transport and unlocks the browser AudioContext on first play. */
   const handleTogglePlay = async () => {
     if (!isPlaying) {
       await audioRef.current?.initAudio();
@@ -263,6 +312,7 @@ export default function App() {
     }
   };
 
+  /** Resets all physics simulations, clears the MIDI timeline, and rewinds the playhead to bar 1. */
   const handleResetPhysics = () => {
     engineRef.current?.reset();
     recentEventsRef.current = [];
@@ -271,17 +321,20 @@ export default function App() {
     updateParam('loopFrozen', false);
   };
 
+  /** Jumps the preview transport to the start of a specific zero-based bar index. */
   const handleSeekBar = useCallback((barIndex: number) => {
     const targetBeat = Math.max(0, barIndex) * 4;
     engineRef.current?.setBeatPosition(targetBeat);
     setPlayheadBeat(targetBeat);
   }, []);
 
+  /** Erases the rolling Loop Capture buffer and returns to live generative mode. */
   const handleClearLoopBuffer = () => {
     engineRef.current?.clearLoopBuffer();
     updateParam('loopFrozen', false);
   };
 
+  // Stable canvas callbacks avoiding unnecessary MidiLensCanvas effect restarts
   const getSnapshot = useCallback(() => engineRef.current!.getSnapshot(), []);
   const getUpcomingEvents = useCallback(
     (horizonSec: number) => engineRef.current!.getUpcomingEvents(horizonSec, paramsRef.current),
@@ -297,6 +350,7 @@ export default function App() {
   const sequencerTooltip = getSequencerTooltip(params);
 
   return (
+    <TooltipSettingsProvider enabled={tooltipsEnabled}>
     <div className="min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3">
       {/* Discreet Preview-Host Utility Strip (outside the VST/AU hardware faceplate) */}
       <div className="w-full max-w-[1380px] flex flex-wrap items-center justify-between gap-3 px-2 text-xs text-[#a8a29a]">
@@ -309,7 +363,7 @@ export default function App() {
             <select
               value={Math.floor((((playheadBeat + 1e-6) % (params.chordGridBars * 4)) + params.chordGridBars * 4) % (params.chordGridBars * 4) / 4)}
               onChange={(e) => handleSeekBar(Number(e.target.value))}
-              title="Jump simulated DAW playhead to a specific bar before or during playback"
+              title={tooltipsEnabled ? 'Jump simulated DAW playhead to a specific bar before or during playback' : undefined}
               className="bg-[#252321] text-[#f3be59] font-mono-tech text-[11px] px-2 py-1.5 rounded-[3px] border border-[#45403b] cursor-pointer"
             >
               {Array.from({ length: params.chordGridBars }, (_, idx) => (
@@ -390,7 +444,48 @@ export default function App() {
               </span>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <ControlTooltip
+                tooltip={{
+                  title: 'Control Tooltips',
+                  body: 'Turns context-aware hover and focus help popups on or off for every dial, switch, and menu on the faceplate.',
+                  context: tooltipsEnabled ? 'Tooltips are ON.' : 'Tooltips are OFF.',
+                  tone: tooltipsEnabled ? 'default' : 'muted',
+                }}
+              >
+                <label className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-[3px] hover:bg-black/[0.05] transition-colors cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={tooltipsEnabled}
+                    onChange={(e) => handleToggleTooltips(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`w-3.5 h-3.5 rounded-[2px] border flex items-center justify-center shadow-[inset_0_1px_3px_rgba(0,0,0,0.75)] transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-amber-600 ${
+                      tooltipsEnabled
+                        ? 'bg-[#17191c] border-[#8c5e18]'
+                        : 'bg-[#17191c] border-[#565c64]'
+                    }`}
+                  >
+                    {tooltipsEnabled && (
+                      <svg viewBox="0 0 12 12" className="w-2.5 h-2.5 text-[#f3be59]" fill="none">
+                        <path
+                          d="M2.2 6.2L4.9 8.9L9.8 3.2"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="text-[11px] font-semibold tracking-[0.04em] text-[#2b2e32] whitespace-nowrap">
+                    Tooltips
+                  </span>
+                </label>
+              </ControlTooltip>
+
               <ControlTooltip tooltip={sequencerTooltip}>
                 <label className="flex items-center gap-2">
                   <span className="text-[11px] font-semibold tracking-[0.05em] text-[#2b2e32] whitespace-nowrap">
@@ -698,7 +793,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setChordGridExpanded((v) => !v)}
-                      title={chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid'}
+                      title={tooltipsEnabled ? (chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid') : undefined}
                       aria-label={chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid'}
                       className="p-1 rounded-[3px] bg-[#1a1c1f] hover:bg-[#2a2e34] text-[#f3be59] border border-[#555b63] cursor-pointer"
                     >
@@ -1159,5 +1254,6 @@ export default function App() {
 
       <CodeExportModal open={showCodeModal} onClose={() => setShowCodeModal(false)} />
     </div>
+    </TooltipSettingsProvider>
   );
 }

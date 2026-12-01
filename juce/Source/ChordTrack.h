@@ -1,3 +1,12 @@
+/**
+ * @file ChordTrack.h
+ * @brief Chord symbol parser, 17 transposable popular chord progression presets,
+ *        lock-free audio-thread chord track buffer, and interactive 8/16/32-bar
+ *        Chord Progression Grid JUCE UI component.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -15,17 +24,26 @@
 
 namespace dazcorp {
 
+/**
+ * Harmonic breakdown produced by `parseChordSymbol`.
+ * Supplies both the exact chord-tone intervals (for "Chord Tones" mode) and the
+ * best-fitting modal scale intervals (for "Follow Key" mode).
+ */
 struct ParsedChordInfo
 {
-    bool valid = false;
-    int rootSemitone = 0;
-    int chordCount = 3;
-    std::array<int, 8> chordIntervals { 0, 4, 7, 0, 0, 0, 0, 0 };
-    int scaleCount = 7;
-    std::array<int, 12> scaleIntervals { 0, 2, 4, 5, 7, 9, 11, 0, 0, 0, 0, 0 };
-    ScaleType suggestedScale = ScaleType::Major;
+    bool valid = false;                                                  ///< False when the input string could not be parsed
+    int rootSemitone = 0;                                                ///< Root pitch class (0 = C .. 11 = B)
+    int chordCount = 3;                                                  ///< Number of active entries in `chordIntervals`
+    std::array<int, 8> chordIntervals { 0, 4, 7, 0, 0, 0, 0, 0 };        ///< Semitone offsets of chord tones
+    int scaleCount = 7;                                                  ///< Number of active entries in `scaleIntervals`
+    std::array<int, 12> scaleIntervals { 0, 2, 4, 5, 7, 9, 11, 0, 0, 0, 0, 0 }; ///< Compatible modal scale intervals
+    ScaleType suggestedScale = ScaleType::Major;                         ///< Closest built-in scale enum
 };
 
+/**
+ * Parses common chord symbols (e.g., "C", "Am", "F#m7", "Bb7", "Cmaj9", "Gsus4",
+ * "Dm7b5", "C/G") into root pitch class, chord tones, and matching scale intervals.
+ */
 inline ParsedChordInfo parseChordSymbol(const juce::String& rawName)
 {
     ParsedChordInfo info {};
@@ -155,14 +173,16 @@ inline ParsedChordInfo parseChordSymbol(const juce::String& rawName)
     return info;
 }
 
+/** Single Roman-numeral chord degree within a transposable progression preset. */
 struct ProgressionStep
 {
-    int semitoneOffset = 0;
-    const char* suffix = "";
-    int bars = 2;
-    bool preferFlat = false;
+    int semitoneOffset = 0;   ///< Offset in semitones above the selected tonic
+    const char* suffix = "";  ///< Chord quality suffix (e.g. "", "m", "m7", "maj7")
+    int bars = 2;             ///< Default bar duration for this chord step
+    bool preferFlat = false;  ///< Forces flat enharmonic spelling (e.g., Bb for bVII)
 };
 
+/** Named chord progression template grouped by musical style. */
 struct ProgressionPreset
 {
     const char* category = "";
@@ -173,6 +193,7 @@ struct ProgressionPreset
     std::array<ProgressionStep, 4> steps {};
 };
 
+/** Returns the 5 category headings displayed in the Popular Progressions menu. */
 inline const std::array<const char*, 5>& getChordProgressionCategories() noexcept
 {
     static const std::array<const char*, 5> kCategories = {
@@ -185,6 +206,7 @@ inline const std::array<const char*, 5>& getChordProgressionCategories() noexcep
     return kCategories;
 }
 
+/** Returns all 17 built-in chord progressions, transposable to any root key. */
 inline const std::array<ProgressionPreset, 17>& getChordProgressionPresets() noexcept
 {
     static const std::array<ProgressionPreset, 17> kPresets = {{
@@ -252,6 +274,7 @@ inline const std::array<ProgressionPreset, 17>& getChordProgressionPresets() noe
     return kPresets;
 }
 
+/** Formats a chord root note using key-aware sharp/flat enharmonic spelling. */
 inline juce::String formatChordNoteForKey(int tonicSemitone,
                                           int semitoneOffset,
                                           bool isMinorTonic,
@@ -273,6 +296,7 @@ inline juce::String formatChordNoteForKey(int tonicSemitone,
                                   : ScaleQuantizer::kFlatNoteNames[note]);
 }
 
+/** Builds a compact chord summary string (e.g. "C - G - Am - F") transposed to `rootSemitone`. */
 inline juce::String buildProgressionChordSummary(const ProgressionPreset& preset, int rootSemitone)
 {
     juce::String out;
@@ -318,6 +342,10 @@ struct ChordSlot
     }
 };
 
+/**
+ * Immutable snapshot of the complete chord progression grid for lock-free
+ * audio-thread quantization and DAW-synced playhead lookup.
+ */
 struct ChordTrackSnapshot
 {
     static constexpr int kMaxChords = 32;
@@ -329,6 +357,7 @@ struct ChordTrackSnapshot
     std::array<ChordSlot, kMaxChords> slots {};
     uint32_t revision = 0;
 
+    /** Wraps an arbitrary DAW beat position into `[0, totalBars * 4)`. */
     double getWrappedBeat(double beatPosition) const noexcept
     {
         if (beatPosition > -1e-4 && beatPosition < 0.0)
@@ -341,18 +370,21 @@ struct ChordTrackSnapshot
         return wrapped;
     }
 
+    /** Returns the 0-based active bar index `[0, totalBars - 1]` for a DAW beat position. */
     int getBarIndexForBeat(double beatPosition) const noexcept
     {
         const int safeBars = juce::jmax(1, totalBars);
         return juce::jlimit(0, safeBars - 1, static_cast<int>(std::floor(getWrappedBeat(beatPosition) * 0.25)));
     }
 
+    /** Returns normalized [0, 1] horizontal playhead progress across the chord grid. */
     float getNormalizedPlayhead(double beatPosition) const noexcept
     {
         const double totalBeats = static_cast<double>(juce::jmax(1, totalBars)) * 4.0;
         return juce::jlimit(0.0f, 1.0f, static_cast<float>(getWrappedBeat(beatPosition) / totalBeats));
     }
 
+    /** Returns a pointer to the chord slot covering `beatPosition`, or nullptr if empty/disabled. */
     const ChordSlot* findActiveSlot(double beatPosition) const noexcept
     {
         if (!enabled || count <= 0)
@@ -367,6 +399,11 @@ struct ChordTrackSnapshot
         return nullptr;
     }
 
+    /**
+     * Quantizes a normalized [0, 1] physics pitch to the chord active at `beatPosition`
+     * (either Chord Tones or matching modal scale), falling back to the global Key Lock
+     * root/scale whenever the current bar has no chord assigned or Follow Chords is off.
+     */
     int quantizeForBeat(float normalized01,
                         double beatPosition,
                         int fallbackRoot,
@@ -400,6 +437,7 @@ struct ChordTrackSnapshot
     }
 };
 
+/** Populates a ChordTrackSnapshot by tiling `preset` transposed to `rootSemitone` across `totalBars`. */
 inline void populateSnapshotFromPreset(ChordTrackSnapshot& snap,
                                        const ProgressionPreset& preset,
                                        int rootSemitone,

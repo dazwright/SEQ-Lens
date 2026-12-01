@@ -1,3 +1,11 @@
+/**
+ * @file MidiLensComponent.cpp
+ * @brief Implementation of the 60fps CRT Physics Stage renderer, deterministic
+ *        lookahead MIDI piano roll, and cached analog VU panel meters.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #include "MidiLensComponent.h"
 #include <cmath>
 #include <algorithm>
@@ -6,6 +14,7 @@ namespace dazcorp {
 
 namespace {
 
+/** Display title, subtitle, and mouse interaction hint shown in the Physics Stage header. */
 struct EngineMetaInfo
 {
     const char* name;
@@ -17,25 +26,25 @@ EngineMetaInfo getEngineMeta(SequencerEngineType type)
 {
     switch (type)
     {
-        case SequencerEngineType::ReneCartesian:
+        case SequencerEngineType::VectorPlane:
             return { "Vector Plane", "2D Magnetic Orbit", "Click or drag to steer cursor" };
-        case SequencerEngineType::MarblesGravity:
-            return { "Galton Drop", "Gravity Pinboard", "Click or drag to drop marble" };
-        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::GaltonDrop:
+            return { "Galton Drop", "Gravity Pinboard", "Click or drag to drop sphere" };
+        case SequencerEngineType::FlywheelRegister:
             return { "Flywheel Register", "16-Bit Rotor", "Click wheel to flip bit & spin" };
-        case SequencerEngineType::RozetaPendulum:
+        case SequencerEngineType::DoublePendulum:
             return { "Double Pendulum", "Lagrangian Arms", "Click or drag to push arms" };
-        case SequencerEngineType::WotjaDrift:
+        case SequencerEngineType::GravityFlock:
             return { "Gravity Flock", "6 Attractor Wells", "Click or drag to pull flock" };
-        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::BallisticRails:
             return { "Ballistic Rails", "4 Kinetic Lanes", "Click a rail to reverse runner" };
-        case SequencerEngineType::PlayChanceGrid:
+        case SequencerEngineType::RippleTank:
             return { "Ripple Tank", "4x4 Wave Membrane", "Click or drag to strike ripples" };
-        case SequencerEngineType::HapaxVector:
+        case SequencerEngineType::LissajousLoom:
             return { "Lissajous Loom", "Harmonic Spline", "Click or drag to shift phase" };
-        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::PlanetaryGears:
             return { "Planetary Gears", "Euclidean Rings", "Click to reshape pulse rings" };
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::MarkovWeb:
             return { "Markov Web", "8-Node Chance Graph", "Click a node to jump there" };
         case SequencerEngineType::RicochetChamber:
         default:
@@ -43,14 +52,15 @@ EngineMetaInfo getEngineMeta(SequencerEngineType type)
     }
 }
 
+/** Returns true for engines that respond continuously to pointer dragging on the stage. */
 bool engineSupportsDrag(SequencerEngineType type)
 {
     switch (type)
     {
-        case SequencerEngineType::TuringOrbit:
-        case SequencerEngineType::SQ64Kinetic:
-        case SequencerEngineType::T1Euclidean:
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::FlywheelRegister:
+        case SequencerEngineType::BallisticRails:
+        case SequencerEngineType::PlanetaryGears:
+        case SequencerEngineType::MarkovWeb:
             return false;
         default:
             return true;
@@ -132,11 +142,11 @@ void MidiLensComponent::updatePhosphorTrails(const VisualSnapshot& snap)
         tr[tr.size() - 1] = { nx, ny, 1.0f };
     };
 
-    if (engine == SequencerEngineType::ReneCartesian && snap.particleCount >= 1)
+    if (engine == SequencerEngineType::VectorPlane && snap.particleCount >= 1)
     {
         pushPrimary(snap.particles[0].x, snap.particles[0].y);
     }
-    else if (engine == SequencerEngineType::RozetaPendulum)
+    else if (engine == SequencerEngineType::DoublePendulum)
     {
         const float x1 = 0.5f + 0.21f * std::sin(snap.pendulumAngle1);
         const float y1 = 0.34f + 0.21f * std::cos(snap.pendulumAngle1);
@@ -144,15 +154,15 @@ void MidiLensComponent::updatePhosphorTrails(const VisualSnapshot& snap)
         const float y2 = y1 + 0.21f * std::cos(snap.pendulumAngle2);
         pushPrimary(x2, y2);
     }
-    else if (engine == SequencerEngineType::MarblesGravity ||
-             engine == SequencerEngineType::WotjaDrift ||
+    else if (engine == SequencerEngineType::GaltonDrop ||
+             engine == SequencerEngineType::GravityFlock ||
              engine == SequencerEngineType::RicochetChamber)
     {
         const int count = juce::jmin(snap.particleCount, static_cast<int>(multiTrails.size()));
         for (int i = 0; i < count; ++i)
         {
             const auto& p = snap.particles[static_cast<size_t>(i)];
-            // Avoid long wrap lines when a marble respawns at top
+            // Avoid long wrap lines when a sphere respawns at top
             auto& tr = multiTrails[static_cast<size_t>(i)];
             if (tr.back().alpha > 0.05f && std::hypot(p.x - tr.back().x, p.y - tr.back().y) > 0.35f)
             {
@@ -563,7 +573,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
 
     switch (engine)
     {
-        case SequencerEngineType::ReneCartesian:
+        case SequencerEngineType::VectorPlane:
         {
             const float cw = w * 0.25f;
             const float ch = h * 0.25f;
@@ -606,7 +616,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::MarblesGravity:
+        case SequencerEngineType::GaltonDrop:
         {
             // 4 staggered rows of machined Galton pins
             for (int row = 0; row < 4; ++row)
@@ -635,7 +645,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
                 g.drawRect(ox + static_cast<float>(i) * binW + 1.0f, oy + h - bh - 1.0f, binW - 2.0f, bh, 0.8f);
             }
 
-            // Falling glowing marbles + phosphor trails
+            // Falling glowing spheres + phosphor trails
             const int count = juce::jmin(snap.particleCount, 6);
             for (int i = 0; i < count; ++i)
             {
@@ -656,7 +666,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::FlywheelRegister:
         {
             const float cx = ox + w * 0.5f;
             const float cy = oy + h * 0.5f;
@@ -694,7 +704,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             const float hubR = 23.0f;
             g.setColour(juce::Colour(0xff07100c));
             g.fillEllipse(cx - hubR, cy - hubR, hubR * 2.0f, hubR * 2.0f);
-            g.setColour(snap.turingFlipFlash > 0.15f ? juce::Colour(0xfffbbf24) : juce::Colour(0xff3d705c));
+            g.setColour(snap.regFlipFlash > 0.15f ? juce::Colour(0xfffbbf24) : juce::Colour(0xff3d705c));
             g.drawEllipse(cx - hubR, cy - hubR, hubR * 2.0f, hubR * 2.0f, 1.5f);
 
             const juce::String hexStr = "0x" + juce::String::toHexString(static_cast<int>(snap.shiftRegisterBits)).toUpperCase().paddedLeft('0', 4);
@@ -704,7 +714,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::RozetaPendulum:
+        case SequencerEngineType::DoublePendulum:
         {
             const float px = ox + w * 0.5f;
             const float py = oy + h * 0.34f;
@@ -743,7 +753,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::WotjaDrift:
+        case SequencerEngineType::GravityFlock:
         {
             // 6 pulsing teal gravity well rings
             for (size_t i = 0; i < 6; ++i)
@@ -784,12 +794,12 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::BallisticRails:
         {
             for (size_t i = 0; i < 4; ++i)
             {
                 const float y = oy + (0.18f + static_cast<float>(i) * 0.21f) * h;
-                const float fl = snap.sqFlash[i];
+                const float fl = snap.railFlash[i];
 
                 // Horizontal glowing rail
                 g.setColour(juce::Colour(0xff5eead4).withAlpha(0.32f + fl * 0.52f));
@@ -804,13 +814,13 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
                 g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.36f));
                 g.drawRect(ox + w * 0.44f, y - 11.0f, w * 0.12f, 22.0f, 1.0f);
 
-                drawGlowOrb(g, ox + snap.sqPos[i] * w, y, 7.0f,
+                drawGlowOrb(g, ox + snap.railPos[i] * w, y, 7.0f,
                             i == 0 ? juce::Colour(0xfffde047) : juce::Colour(0xfff59e0b));
             }
             break;
         }
 
-        case SequencerEngineType::PlayChanceGrid:
+        case SequencerEngineType::RippleTank:
         {
             const float cw = w * 0.25f;
             const float ch = h * 0.25f;
@@ -837,7 +847,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::HapaxVector:
+        case SequencerEngineType::LissajousLoom:
         {
             // Smooth continuous multi-segment Lissajous ribbon curve
             juce::Path ribbon;
@@ -846,7 +856,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             {
                 const float t = static_cast<float>(i) / static_cast<float>(kSegments);
                 const float x = ox + (0.5f + 0.38f * std::sin(snap.phase + t * 2.4f)) * w;
-                const float y = oy + (0.5f + 0.36f * std::cos(snap.hapaxPhaseB * 1.5f + t * 3.1f)) * h;
+                const float y = oy + (0.5f + 0.36f * std::cos(snap.lissajousPhaseB * 1.5f + t * 3.1f)) * h;
                 if (i == 0)
                     ribbon.startNewSubPath(x, y);
                 else
@@ -862,14 +872,14 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             {
                 const float t = static_cast<float>(i) / 11.0f;
                 const float x = ox + (0.5f + 0.38f * std::sin(snap.phase + t * 2.4f)) * w;
-                const float y = oy + (0.5f + 0.36f * std::cos(snap.hapaxPhaseB * 1.5f + t * 3.1f)) * h;
+                const float y = oy + (0.5f + 0.36f * std::cos(snap.lissajousPhaseB * 1.5f + t * 3.1f)) * h;
                 drawGlowOrb(g, x, y, i == 0 ? 7.8f : 4.0f,
                             i == 0 ? juce::Colour(0xfffde047) : juce::Colour(0xfff59e0b));
             }
             break;
         }
 
-        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::PlanetaryGears:
         {
             const float cx = ox + w * 0.5f;
             const float cy = oy + h * 0.52f;
@@ -900,7 +910,7 @@ void MidiLensComponent::paintPhysicsStage(juce::Graphics& g, juce::Rectangle<flo
             break;
         }
 
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::MarkovWeb:
         {
             const float cx = ox + w * 0.5f;
             const float cy = oy + h * 0.5f;

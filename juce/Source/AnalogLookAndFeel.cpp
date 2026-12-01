@@ -1,8 +1,17 @@
+/**
+ * @file AnalogLookAndFeel.cpp
+ * @brief Implementation of the SEQ Lens 1970s brushed-aluminum and walnut stereo
+ *        LookAndFeel overrides for knobs, toggles, combos, buttons, tooltips, and panels.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #include "AnalogLookAndFeel.h"
 #include <cmath>
 
 namespace dazcorp {
 
+/** Registers default hardware colour IDs across all JUCE widget classes. */
 AnalogLookAndFeel::AnalogLookAndFeel()
 {
     setColour(juce::ResizableWindow::backgroundColourId, juce::Colour(0xff141210));
@@ -240,6 +249,36 @@ void AnalogLookAndFeel::drawToggleButton(juce::Graphics& g,
 {
     const auto bounds = button.getLocalBounds().toFloat();
     const bool on = button.getToggleState();
+
+    // Compact vintage hardware checkbox style (used for header preferences such as Tooltips)
+    if (static_cast<bool>(button.getProperties().getWithDefault("checkboxStyle", false)))
+    {
+        const float boxSize = 14.0f;
+        const auto box = juce::Rectangle<float>(2.0f, bounds.getCentreY() - boxSize * 0.5f, boxSize, boxSize);
+
+        g.setColour(juce::Colour(0xff17191c));
+        g.fillRoundedRectangle(box, 2.5f);
+        g.setColour(isHighlighted ? juce::Colour(0xffa0a6ae)
+                                  : (on ? juce::Colour(0xff8c5e18) : juce::Colour(0xff565c64)));
+        g.drawRoundedRectangle(box, 2.5f, 1.1f);
+
+        if (on)
+        {
+            juce::Path tick;
+            tick.startNewSubPath(box.getX() + 3.0f, box.getCentreY() + 0.5f);
+            tick.lineTo(box.getX() + 6.0f, box.getBottom() - 3.2f);
+            tick.lineTo(box.getRight() - 2.6f, box.getY() + 3.2f);
+            g.setColour(juce::Colour(0xfff3be59));
+            g.strokePath(tick, juce::PathStrokeType(1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        g.setColour(juce::Colour(0xff2b2e32));
+        g.setFont(makeSansFont(11.0f, juce::Font::bold));
+        g.drawText(button.getButtonText(),
+                   bounds.withLeft(box.getRight() + 6.0f),
+                   juce::Justification::centredLeft, true);
+        return;
+    }
 
     // Check if this toggle uses the vertical stacked hardware layout (DAW SYNC / ACCENT / FREEZE LOOP)
     const bool stacked = static_cast<bool>(button.getProperties().getWithDefault("stackedSwitch", false));

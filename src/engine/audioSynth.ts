@@ -1,12 +1,19 @@
+/**
+ * Built-in browser preview synthesizer and Web MIDI output bridge.
+ * Renders warm analog-modeled audition audio via Web Audio API and forwards
+ * live MIDI Note On/Off and portamento CC messages to connected hardware/DAW ports.
+ */
 import { midiToFreq } from './scales';
 import { SynthVoiceMode, VoicingMode } from './types';
 
+/** Descriptor for an available browser Web MIDI output device. */
 export interface WebMidiOutputInfo {
   id: string;
   name: string;
   output: MIDIOutput;
 }
 
+/** Handle used to smoothly choke an active polyphonic Web Audio voice when switching to mono. */
 interface ActivePolyVoice {
   midiNote: number;
   stopEarly: (atTime: number) => void;
@@ -27,7 +34,7 @@ export class AnalogSynthAndMidi {
   private delayFeedback: GainNode | null = null;
   private delayWet: GainNode | null = null;
 
-  // Persistent mono voice for acid-mono mode
+  // Persistent oscillators/filter for continuous acid-mono portamento glides
   private monoOscA: OscillatorNode | null = null;
   private monoOscB: OscillatorNode | null = null;
   private monoFilter: BiquadFilterNode | null = null;
@@ -43,9 +50,12 @@ export class AnalogSynthAndMidi {
   private activeTimeouts: Set<number> = new Set();
   private peakVu = 0;
 
+  /** Lazily initializes the Web Audio signal chain (master bus, tape delay, compressor, analyser). */
   public async initAudio(): Promise<void> {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
 
       this.masterGain = this.ctx.createGain();
@@ -99,12 +109,14 @@ export class AnalogSynthAndMidi {
     }
   }
 
+  /** Smoothly adjusts the preview monitor gain without altering outgoing MIDI velocity. */
   public setMasterVolume(vol: number): void {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, vol)) * 0.78, this.ctx.currentTime, 0.02);
     }
   }
 
+  /** Requests browser Web MIDI API access and enumerates connected MIDI output ports. */
   public async requestWebMidi(): Promise<WebMidiOutputInfo[]> {
     if (!('requestMIDIAccess' in navigator)) {
       return [];
@@ -121,6 +133,7 @@ export class AnalogSynthAndMidi {
     }
   }
 
+  /** Selects an active Web MIDI output port by ID, or disconnects MIDI transmission when null. */
   public setMidiOutputById(id: string | null): void {
     if (!this.midiAccess || !id) {
       this.selectedMidiOutput = null;
@@ -129,6 +142,7 @@ export class AnalogSynthAndMidi {
     this.selectedMidiOutput = this.midiAccess.outputs.get(id) ?? null;
   }
 
+  /** Immediately silences active polyphonic voices and sends a MIDI Note-Off for the last held note. */
   private chokeActiveVoices(): void {
     if (this.ctx) {
       const now = this.ctx.currentTime;
@@ -145,6 +159,10 @@ export class AnalogSynthAndMidi {
     }
   }
 
+  /**
+   * Triggers a MIDI + audio note event, expanding optional ratchet subdivisions
+   * (1x..4x) across `durationSec` with velocity taper and mono choke handling.
+   */
   public triggerNote(
     midiNote: number,
     velocity: number,
@@ -188,6 +206,7 @@ export class AnalogSynthAndMidi {
     }
   }
 
+  /** Sends one physical note hit to both Web MIDI (if connected) and the Web Audio synth. */
   private fireSingleHit(
     midiNote: number,
     velocity: number,
@@ -311,6 +330,7 @@ export class AnalogSynthAndMidi {
     oscB.stop(now + holdSec + release + 0.03);
   }
 
+  /** Drives the persistent dual-oscillator monophonic voice with resonant filter and slide. */
   private playMonoVoice(
     now: number,
     targetFreq: number,
@@ -372,6 +392,7 @@ export class AnalogSynthAndMidi {
     this.monoEnv.gain.exponentialRampToValueAtTime(0.0001, now + holdSec + 0.09);
   }
 
+  /** Cancels pending ratchet timers and silences all currently sounding audio and MIDI voices. */
   public stopAll(): void {
     this.activeTimeouts.forEach((id) => window.clearTimeout(id));
     this.activeTimeouts.clear();
@@ -382,6 +403,7 @@ export class AnalogSynthAndMidi {
     }
   }
 
+  /** Samples the combined peak level (0..1) from the Web Audio analyser for the analog VU meter. */
   public sampleVuLevel(): number {
     this.peakVu *= 0.88;
     if (this.analyser) {

@@ -1,36 +1,63 @@
+/**
+ * Core domain types, parameter schemas, and default presets for the SEQ Lens
+ * generative physics MIDI sequencer.
+ */
+
+/** Unique identifier for each of the 11 physics-driven sequencer engines. */
 export type SequencerId =
-  | 'rene-cartesian'
-  | 'marbles-gravity'
-  | 'turing-orbit'
-  | 'rozeta-pendulum'
-  | 'wotja-drift'
-  | 'sq64-kinetic'
-  | 'play-chance-grid'
-  | 'hapax-vector'
-  | 't1-euclidean'
-  | 'stochas-markov'
+  | 'vector-plane'
+  | 'galton-drop'
+  | 'flywheel-register'
+  | 'double-pendulum'
+  | 'gravity-flock'
+  | 'ballistic-rails'
+  | 'ripple-tank'
+  | 'lissajous-loom'
+  | 'planetary-gears'
+  | 'markov-web'
   | 'ricochet-chamber';
 
+/** Cardinal wall identifiers for the Ricochet Chamber 4-wall perimeter keyboard. */
 export type WallId = 'top' | 'right' | 'bottom' | 'left';
+
+/** Pitch layout ordering along a Ricochet Chamber perimeter wall. */
 export type WallOrder = 'asc' | 'desc' | 'center';
 
+/** Per-wall keyboard configuration used exclusively by the Ricochet Chamber engine. */
 export interface WallKeyboardConfig {
+  /** Whether ball collisions on this wall emit MIDI notes (balls always rebound). */
   enabled: boolean;
-  octaveOffset: number; // -2..+2 relative to Base Octave
+  /** Octave transposition relative to Base Octave (-2..+2). */
+  octaveOffset: number;
+  /** Scale degree ordering from start to end of the wall. */
   order: WallOrder;
-  activeKeys: boolean[]; // 16-key bitmask (first noteCount keys are active along the wall)
+  /** 16-key enable bitmask (the first `noteCount` entries are active on the wall). */
+  activeKeys: boolean[];
 }
 
+/** Supported bar counts for the looping Chord Progression grid (4/4 time). */
 export type ChordGridBars = 8 | 16 | 32;
+
+/**
+ * Harmonic quantization mode when Follow Chords is active:
+ * - `'scale'`: switches root and scale mode to fit the active chord (e.g. G7 -> G Mixolydian).
+ * - `'chord-tones'`: restricts quantized output strictly to the active chord's tones.
+ */
 export type ChordMatchMode = 'scale' | 'chord-tones';
 
+/** A single resizable chord block placed on the bar-aligned Chord Track Grid. */
 export interface ChordBlock {
+  /** Unique React/UI identifier for the block. */
   id: string;
+  /** User-entered chord symbol (e.g. "Am", "F#m7", "Cmaj7", "Bb", "G7"). */
   name: string;
+  /** Zero-based starting bar index within the chord grid. */
   startBar: number;
+  /** Bar duration of the chord block (clamped to grid bounds). */
   lengthBars: number;
 }
 
+/** Supported musical scale identifiers for pitch quantization. */
 export type ScaleId =
   | 'chromatic'
   | 'major'
@@ -45,6 +72,7 @@ export type ScaleId =
   | 'whole-tone'
   | 'hirajoshi';
 
+/** Musical step duration divisions from 1/64th retriggers up to 4-bar drones. */
 export type DurationKey =
   | '1/64'
   | '1/32'
@@ -58,75 +86,85 @@ export type DurationKey =
   | '2 Bars'
   | '4 Bars';
 
+/** Boolean logic gate applied to internal physics trigger streams Bit A & Bit B. */
 export type LogicGateMode = 'OFF' | 'AND' | 'OR' | 'XOR';
+
+/** How consecutive active logic gate states emit or sustain notes. */
 export type GateTriggerType = 'Single' | 'Multiple' | 'Hold';
+
+/** Polyphonic vs. monophonic voice allocation (monophonic chokes overlapping notes). */
 export type VoicingMode = 'polyphonic' | 'monophonic';
+
+/** Built-in Web Audio preview synthesizer voice timbre presets. */
 export type SynthVoiceMode = 'analog-poly' | 'acid-mono' | 'tape-keys';
 
+/** Descriptive metadata for a sequencer engine displayed in selectors and tooltips. */
 export interface SequencerMeta {
   id: SequencerId;
   name: string;
   physicsModel: string;
+  /** Physics dials that have no effect on this engine and should be visually dimmed. */
   disabledControls: ('gravity' | 'friction' | 'chaos')[];
 }
 
+/** Ordered catalog of all 11 SEQ Lens physics sequencers (mirrors the JUCE enum order). */
 export const SEQUENCER_LIST: SequencerMeta[] = [
   {
-    id: 'rene-cartesian',
+    id: 'vector-plane',
     name: 'Vector Plane',
     physicsModel: '2D Magnetic Spring-Plane & Orbital Momentum',
     disabledControls: [],
   },
   {
-    id: 'marbles-gravity',
+    id: 'galton-drop',
     name: 'Galton Drop',
     physicsModel: 'Pinboard Gravity Ballistics & Memory Bins',
     disabledControls: [],
   },
   {
-    id: 'turing-orbit',
+    id: 'flywheel-register',
     name: 'Flywheel Register',
     physicsModel: '16-Bit Magnetic Shift Rotor & Bit-Flip Sparks',
     disabledControls: ['gravity'],
   },
   {
-    id: 'rozeta-pendulum',
+    id: 'double-pendulum',
     name: 'Double Pendulum',
     physicsModel: 'Coupled Lagrangian Two-Arm Pendulum',
     disabledControls: ['chaos'],
   },
   {
-    id: 'wotja-drift',
+    id: 'gravity-flock',
     name: 'Gravity Flock',
     physicsModel: 'Harmonic Attractor Wells & Orbital Drift',
     disabledControls: [],
   },
   {
-    id: 'sq64-kinetic',
+    id: 'ballistic-rails',
     name: 'Ballistic Rails',
     physicsModel: '4-Lane Kinetic Runners & Elastic Bumpers',
     disabledControls: ['friction', 'chaos'],
   },
   {
-    id: 'play-chance-grid',
+    id: 'ripple-tank',
     name: 'Ripple Tank',
     physicsModel: '2D Coupled Elastic Wave-Propagation Grid',
     disabledControls: [],
   },
   {
-    id: 'hapax-vector',
+    id: 'lissajous-loom',
     name: 'Lissajous Loom',
     physicsModel: 'Dual Harmonic Phase-Tension Vector Ribbons',
     disabledControls: ['friction'],
   },
   {
-    id: 't1-euclidean',
+    id: 'planetary-gears',
     name: 'Planetary Gears',
     physicsModel: 'Concentric Rotating Euclidean Striker Rings',
     disabledControls: ['gravity', 'friction', 'chaos'],
   },
   {
-    id: 'stochas-markov',
+    id: 'markov-web',
     name: 'Markov Web',
     physicsModel: 'Probabilistic Spring-Filament State Graph',
     disabledControls: ['gravity', 'friction'],
@@ -139,6 +177,10 @@ export const SEQUENCER_LIST: SequencerMeta[] = [
   },
 ];
 
+/**
+ * Returns a map of control keys to human-readable disabled reasons based on
+ * the active sequencer engine and DAW tempo-sync state.
+ */
 export function getDisabledControls(
   engine: SequencerId,
   syncToDaw: boolean
@@ -156,6 +198,7 @@ export function getDisabledControls(
   return map;
 }
 
+/** Musical duration labels mapped to their equivalent length in quarter-note beats. */
 export const DURATION_OPTIONS: { key: DurationKey; beats: number }[] = [
   { key: '1/64', beats: 0.0625 },
   { key: '1/32', beats: 0.125 },
@@ -170,6 +213,7 @@ export const DURATION_OPTIONS: { key: DurationKey; beats: number }[] = [
   { key: '4 Bars', beats: 16.0 },
 ];
 
+/** Subset of rotary parameters that support right-click random-range bands. */
 export type RangeableParamKey =
   | 'bpm'
   | 'speedMult'
@@ -185,6 +229,7 @@ export type RangeableParamKey =
   | 'ratchetProb'
   | 'glideAmount';
 
+/** Complete runtime parameter state shared between UI controls and the physics sequencer engine. */
 export interface SeqLensParams {
   engine: SequencerId;
   syncToDaw: boolean;
@@ -192,37 +237,47 @@ export interface SeqLensParams {
   speedMult: number;
   duration: DurationKey;
   noteCount: number;
-  rootNote: number; // 0 = C .. 11 = B
+  /** Pitch-class root note: 0 = C through 11 = B. */
+  rootNote: number;
   scale: ScaleId;
-  baseOctave: number; // 1..6
-  octaveRange: number; // 1..5
+  /** Lowest octave anchor (1..6). */
+  baseOctave: number;
+  /** Number of octaves spanned above baseOctave (1..5). */
+  octaveRange: number;
 
-  // Physics Dynamics
-  gravity: number; // 0..1
-  friction: number; // 0..1
-  chaos: number; // 0..1
+  // Physics Dynamics (normalized 0..1)
+  gravity: number;
+  friction: number;
+  chaos: number;
 
   // Articulation & Expression
-  gateLengthPct: number; // 5..150 (>100 = legato overlap)
-  velocityBase: number; // 1..127
-  velocityVariety: number; // 0..1
+  /** Gate hold percentage (5..150; values >100 produce legato overlap). */
+  gateLengthPct: number;
+  /** Nominal MIDI velocity (1..127). */
+  velocityBase: number;
+  /** Humanization velocity spread (0..1). */
+  velocityVariety: number;
+  /** Binary two-level accent mode vs. continuous humanized velocity. */
   accentMode: boolean;
+  /** Maximum ratchet burst subdivision per note event (1..4). */
   ratchetCount: 1 | 2 | 3 | 4;
-  ratchetProb: number; // 0..1
-  glideAmount: number; // 0..1
+  /** Probability of triggering a ratchet burst on a note (0..1). */
+  ratchetProb: number;
+  /** Probability and portamento time for MIDI CC65/CC5 glide (0..1). */
+  glideAmount: number;
 
-  // Optional right-click range endpoints per rotary control
+  /** Optional right-click random-range secondary endpoints keyed by parameter name. */
   paramRanges: Partial<Record<RangeableParamKey, number>>;
 
   // Evolution & Loop Capture
-  mutationRate: number; // 0..1
+  mutationRate: number;
   loopFrozen: boolean;
   loopBars: 1 | 2 | 4 | 8;
   logicMode: LogicGateMode;
   gateType: GateTriggerType;
   voicingMode: VoicingMode;
 
-  // 4-Wall Customizable Keyboard state for Ricochet Chamber
+  /** 4-wall keyboard configurations used when engine === 'ricochet-chamber'. */
   wallKeyboards: Record<WallId, WallKeyboardConfig>;
 
   // Chord Follow Progression Grid
@@ -231,11 +286,15 @@ export interface SeqLensParams {
   chordMatchMode: ChordMatchMode;
   chords: ChordBlock[];
 
-  // Audio Monitor
+  // Built-in Web Audio preview monitor
   voiceMode: SynthVoiceMode;
-  masterVolume: number; // 0..1
+  masterVolume: number;
 }
 
+/**
+ * Samples a rotary parameter value, returning either its fixed setting or a uniform
+ * random value between the primary setting and its optional right-click range endpoint.
+ */
 export function sampleParamValue(
   params: SeqLensParams,
   key: RangeableParamKey,
@@ -257,8 +316,9 @@ export function sampleParamValue(
   return lo + randFn() * (hi - lo);
 }
 
+/** Initial power-on faceplate configuration for SEQ Lens. */
 export const DEFAULT_PARAMS: SeqLensParams = {
-  engine: 'rene-cartesian',
+  engine: 'vector-plane',
   syncToDaw: true,
   bpm: 118,
   speedMult: 1.0,
@@ -331,10 +391,14 @@ export const DEFAULT_PARAMS: SeqLensParams = {
   masterVolume: 0.72,
 };
 
+/** A single generated or predicted MIDI note event emitted for playback and visual timeline display. */
 export interface MidiNoteEvent {
   id: number;
+  /** Wall-clock timestamp (`performance.now()`) when the event was created. */
   timestampMs: number;
+  /** Continuous simulation clock timestamp in seconds used to align the scrolling MIDI Lens. */
   simTimeSec: number;
+  /** Musical beat position at trigger time. */
   beatPosition: number;
   midiNote: number;
   noteName: string;
@@ -344,11 +408,15 @@ export interface MidiNoteEvent {
   ratchets: number;
   glide: boolean;
   accent: boolean;
+  /** True when replayed from the frozen Loop Capture buffer rather than live physics. */
   fromLoop: boolean;
+  /** True when generated by the deterministic lookahead preview pass. */
   isUpcoming?: boolean;
 }
 
+/** A beat-relative MIDI note stored inside the rolling Loop Capture buffer. */
 export interface CapturedLoopEvent {
+  /** Position in beats relative to the start of the frozen loop window. */
   beatOffset: number;
   midiNote: number;
   velocity: number;

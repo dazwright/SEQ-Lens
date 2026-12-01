@@ -1,16 +1,25 @@
+/**
+ * Chord symbol parser, bar-synchronized harmony resolver, and transposable
+ * popular chord progression preset library for the Follow Chords feature.
+ */
 import { ChordBlock, ChordMatchMode, ScaleId } from './types';
 import { ROOT_NAMES } from './scales';
 
+/** Result of parsing a user-entered chord symbol into intervals and matching scale metadata. */
 export interface ParsedChord {
   valid: boolean;
   displayName: string;
-  rootSemitone: number; // 0 = C .. 11 = B
+  /** Pitch-class root semitone (0 = C .. 11 = B). */
+  rootSemitone: number;
   qualityLabel: string;
-  chordIntervals: number[]; // pitch classes relative to root (e.g. [0, 3, 7] for minor)
-  scaleIntervals: number[]; // harmonically aligned full scale intervals relative to root
+  /** Chord-tone pitch classes relative to root (e.g. [0, 3, 7] for minor triad). */
+  chordIntervals: number[];
+  /** Harmonically aligned scale intervals relative to root for Follow Key mode. */
+  scaleIntervals: number[];
   suggestedScaleId: ScaleId;
 }
 
+/** Maps natural note letters to their semitone offset above C. */
 const NOTE_LETTER_TO_SEMI: Record<string, number> = {
   C: 0,
   D: 2,
@@ -28,6 +37,7 @@ interface QualityDef {
   scaleId: ScaleId;
 }
 
+/** Lookup dictionary mapping normalized chord suffixes to chord tones and compatible scales. */
 const QUALITY_MAP: Record<string, QualityDef> = {
   '': {
     label: 'Major',
@@ -200,7 +210,8 @@ const QUALITY_MAP: Record<string, QualityDef> = {
 };
 
 /**
- * Parses standard chord notation (e.g., "A", "Am", "Bm", "F#m7", "Cmaj7", "Bb", "G7", "Dsus4", "C/G").
+ * Parses standard chord notation (e.g., "A", "Am", "Bm", "F#m7", "Cmaj7", "Bb", "G7", "Dsus4", "C/G")
+ * into its root semitone, chord-tone intervals, and matching modal scale.
  */
 export function parseChordSymbol(rawName: string): ParsedChord {
   const trimmed = rawName.trim();
@@ -239,7 +250,7 @@ export function parseChordSymbol(rawName: string): ParsedChord {
   if (accidental === '#' || accidental === '♯') semi = (semi + 1) % 12;
   else if (accidental === 'b' || accidental === '♭') semi = (semi + 11) % 12;
 
-  // Handle uppercase "M7" / "M9" / "M" distinctly before lowercasing
+  // Handle uppercase "M7" / "M9" / "M" and jazz symbols distinctly before lowercasing
   let normalizedKey = rawQuality.replace(/\s+/g, '');
   if (normalizedKey === 'M') normalizedKey = 'maj';
   else if (normalizedKey === 'M7' || normalizedKey === 'Δ' || normalizedKey === 'Δ7') normalizedKey = 'maj7';
@@ -252,7 +263,7 @@ export function parseChordSymbol(rawName: string): ParsedChord {
   let qDef = QUALITY_MAP[normalizedKey];
   let valid = Boolean(qDef);
 
-  // Graceful fallback for extended suffixes like "m11", "maj13", "7sus4"
+  // Graceful fallback for extended suffixes like "m11", "maj13", or "7sus4"
   if (!qDef) {
     if (normalizedKey.startsWith('maj')) {
       qDef = QUALITY_MAP.maj7;
@@ -292,10 +303,15 @@ export function parseChordSymbol(rawName: string): ParsedChord {
   };
 }
 
+/** Returns pitch-class note names (e.g. ["A", "C", "E"]) for the parsed chord's tones. */
 export function getChordToneNames(parsed: ParsedChord): string[] {
   return parsed.chordIntervals.map((iv) => ROOT_NAMES[(parsed.rootSemitone + iv) % 12]);
 }
 
+/**
+ * Converts a continuous 4/4 beat position into a wrapped zero-based bar index within [0, totalBars - 1].
+ * Includes a tiny epsilon guard so beat positions sitting on bar boundaries resolve cleanly.
+ */
 export function getBarIndexForBeat(beatPosition: number, totalBars: number): number {
   const safeBeat = beatPosition > -1e-4 && beatPosition < 0 ? 0 : beatPosition;
   const safeBars = Math.max(1, totalBars);
@@ -304,6 +320,7 @@ export function getBarIndexForBeat(beatPosition: number, totalBars: number): num
   return Math.max(0, Math.min(safeBars - 1, Math.floor(wrappedBeat / 4)));
 }
 
+/** Finds the chord block spanning the bar corresponding to `beatPosition`, or `null` if the bar is empty. */
 export function getActiveChordAtBeat(
   chords: ChordBlock[],
   beatPosition: number,
@@ -319,7 +336,9 @@ export function getActiveChordAtBeat(
   return null;
 }
 
+/** Effective harmonic context passed into the pitch quantizer on each triggered note. */
 export interface ActiveHarmony {
+  /** True when the active harmony comes from a chord grid block rather than the global Key/Scale fallback. */
   fromChord: boolean;
   chordName?: string;
   qualityLabel?: string;
@@ -328,6 +347,10 @@ export interface ActiveHarmony {
   scaleId: ScaleId;
 }
 
+/**
+ * Resolves the active pitch-quantization harmony at `beatPosition`, falling back to
+ * the user's global Root & Scale whenever Follow Chords is disabled or the current bar is empty.
+ */
 export function resolveActiveHarmony(
   chordFollowEnabled: boolean,
   chords: ChordBlock[],
@@ -373,6 +396,7 @@ export function resolveActiveHarmony(
   };
 }
 
+/** Default 8-bar D minor progression loaded on startup. */
 export const DEFAULT_CHORD_PROGRESSION: ChordBlock[] = [
   { id: 'ch-1', name: 'Dm', startBar: 0, lengthBars: 2 },
   { id: 'ch-2', name: 'Bb', startBar: 2, lengthBars: 2 },
@@ -380,6 +404,7 @@ export const DEFAULT_CHORD_PROGRESSION: ChordBlock[] = [
   { id: 'ch-4', name: 'C', startBar: 6, lengthBars: 2 },
 ];
 
+/** Stylistic grouping for the Popular Chord Progressions preset dropdown. */
 export type ChordProgressionCategory =
   | 'Pop & Anthem'
   | 'Minor, Dark & Electronic'
@@ -387,13 +412,19 @@ export type ChordProgressionCategory =
   | 'Jazz, Lo-Fi & Neo-Soul'
   | 'Andalusian Cadence';
 
+/** Relative degree step inside a transposable chord progression template. */
 export interface ChordProgressionStep {
-  semitoneOffset: number; // semitones above the selected Root key (0..11)
-  suffix: string; // '', 'm', '7', 'maj7', 'm7', etc.
-  bars: number; // base bar duration (repeats cleanly to fill 8, 16, or 32 bars)
+  /** Semitone offset above the selected Root key (0..11). */
+  semitoneOffset: number;
+  /** Chord quality suffix (e.g. '', 'm', '7', 'maj7', 'm7'). */
+  suffix: string;
+  /** Base bar duration (loops cleanly across 8, 16, or 32 bars). */
+  bars: number;
+  /** Hints flat enharmonic spelling (e.g. Bb instead of A#) when appropriate. */
   preferFlat?: boolean;
 }
 
+/** Definition of a key-transposable popular chord progression preset. */
 export interface ChordProgressionPreset {
   id: string;
   category: ChordProgressionCategory;
@@ -404,6 +435,7 @@ export interface ChordProgressionPreset {
   steps: ChordProgressionStep[];
 }
 
+/** Display ordering of progression preset categories. */
 export const CHORD_PROGRESSION_CATEGORIES: ChordProgressionCategory[] = [
   'Pop & Anthem',
   'Minor, Dark & Electronic',
@@ -412,6 +444,7 @@ export const CHORD_PROGRESSION_CATEGORIES: ChordProgressionCategory[] = [
   'Andalusian Cadence',
 ];
 
+/** Library of 17 classic progressions covering pop, minor electronic, modal rock, jazz, and Andalusian cadences. */
 export const CHORD_PROGRESSION_PRESETS: ChordProgressionPreset[] = [
   // 1. Pop & Anthem Progressions
   {
@@ -651,6 +684,10 @@ const FLAT_NOTES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 
 const MAJOR_SHARP_KEYS = new Set([2, 4, 6, 7, 9, 11]); // D, E, F#, G, A, B
 const MINOR_SHARP_KEYS = new Set([1, 4, 6, 8, 11]); // C#, E, F#, G#, B
 
+/**
+ * Formats a chord root note using musical sharp/flat enharmonic spelling
+ * appropriate for the selected tonic key signature.
+ */
 export function formatChordNoteForKey(
   tonicSemitone: number,
   semitoneOffset: number,
@@ -664,6 +701,7 @@ export function formatChordNoteForKey(
   return useFlats ? FLAT_NOTES[pitch] : SHARP_NOTES[pitch];
 }
 
+/** Returns transposed chord labels (e.g. ["D", "A", "Bm", "G"]) for a progression preset in `rootSemitone`. */
 export function getProgressionChordNames(
   preset: ChordProgressionPreset,
   rootSemitone: number
@@ -675,6 +713,10 @@ export function getProgressionChordNames(
   );
 }
 
+/**
+ * Expands a progression preset into bar-aligned `ChordBlock` items transposed to `rootSemitone`,
+ * repeating cleanly across the chosen 8, 16, or 32-bar grid length.
+ */
 export function buildChordBlocksFromPreset(
   preset: ChordProgressionPreset,
   rootSemitone: number,

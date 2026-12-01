@@ -1,3 +1,14 @@
+/**
+ * @file LoopCaptureBuffer.h
+ * @brief Audio-thread-safe retrospective MIDI loop capture and mutation engine.
+ *
+ * Continuously records recent generated MIDI events into a fixed-capacity ring
+ * buffer. When the user engages "Freeze Loop", the last N bars are copied into
+ * a sorted replay buffer and looped with optional per-cycle pitch/velocity mutation.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <array>
@@ -8,29 +19,35 @@
 
 namespace dazcorp {
 
+/**
+ * Single MIDI note event stored in either the rolling capture ring buffer
+ * (where `beatOffset` is an absolute beat timestamp) or the frozen replay buffer
+ * (where `beatOffset` is wrapped into `[0, loopLengthBeats)`).
+ */
 struct CapturedNoteEvent
 {
-    double beatOffset = 0.0;     // Offset within loop [0, loopLengthBeats)
-    int midiNote = 60;
-    int velocity = 100;
-    double durationBeats = 0.25;
-    float gatePercent = 80.0f;
-    int ratchets = 1;
-    bool glide = false;
-    bool accent = false;
-    bool active = false;
+    double beatOffset = 0.0;     ///< Absolute beat (history) or loop-relative beat (frozen)
+    int midiNote = 60;           ///< Quantized MIDI note number (0..127)
+    int velocity = 100;          ///< MIDI velocity (1..127)
+    double durationBeats = 0.25; ///< Step duration in quarter-note beats
+    float gatePercent = 80.0f;   ///< Effective gate length percentage
+    int ratchets = 1;            ///< Number of rapid retrigger pulses
+    bool glide = false;          ///< Whether portamento/legato was flagged
+    bool accent = false;         ///< Whether the event was accented
+    bool active = false;         ///< Slot occupancy flag
 };
 
 /**
- * Real-time audio-thread-safe MIDI Loop Capture Buffer (inspired by Cem Olcay's MuseBud).
- * Continuously records generative events in a fixed-capacity ring buffer over the last X bars.
- * When frozen (looper engaged), replays the captured phrase with optional controlled mutation.
+ * Real-time audio-thread-safe MIDI Loop Capture Buffer.
+ * Uses fixed-size `std::array` storage (zero dynamic allocations) so recording,
+ * freezing, sorting, and replaying phrases are completely safe inside `processBlock`.
  */
 class LoopCaptureBuffer
 {
 public:
     static constexpr size_t kMaxEvents = 256;
 
+    /** Clears both the rolling capture history and any frozen loop phrase. */
     void reset() noexcept
     {
         for (auto& e : history)
@@ -43,6 +60,10 @@ public:
         lastReplayPhase = -1.0;
     }
 
+    /**
+     * Appends a newly generated MIDI note into the rolling capture ring buffer.
+     * Ignored while frozen so the captured phrase remains intact.
+     */
     void recordEvent(double absoluteBeat,
                      int midiNote,
                      int velocity,
@@ -68,6 +89,11 @@ public:
         writeHead = (writeHead + 1) % kMaxEvents;
     }
 
+    /**
+     * Captures all recorded events from the last `loopBars` bars relative to
+     * `currentAbsoluteBeat`, normalizes their offsets into `[0, loopLengthBeats)`,
+     * sorts them chronologically, and switches into frozen replay mode.
+     */
     void freezeLastBars(double currentAbsoluteBeat, double loopBars) noexcept
     {
         loopLengthBeats = std::max(1.0, loopBars * 4.0);
@@ -91,7 +117,7 @@ public:
             }
         }
 
-        // Sort frozen events chronologically by beat offset
+        // Sort frozen events chronologically by beat offset for deterministic replay
         std::sort(frozen.begin(), frozen.begin() + static_cast<std::ptrdiff_t>(frozenCount),
                   [](const CapturedNoteEvent& a, const CapturedNoteEvent& b) {
                       return a.beatOffset < b.beatOffset;
@@ -101,16 +127,23 @@ public:
         lastReplayPhase = -1.0;
     }
 
+    /** Exits frozen replay mode and resumes live generative recording. */
     void unfreeze() noexcept
     {
         isFrozen = false;
         lastReplayPhase = -1.0;
     }
 
+    /** Returns true while replaying a frozen loop phrase. */
     bool getIsFrozen() const noexcept { return isFrozen; }
+
+    /** Returns the number of note events stored in the frozen phrase. */
     size_t getFrozenEventCount() const noexcept { return frozenCount; }
+
+    /** Returns the frozen loop length in quarter-note beats. */
     double getLoopLengthBeats() const noexcept { return loopLengthBeats; }
 
+    /** Copies frozen loop events into a caller-supplied array (used by lookahead preview). */
     size_t copyFrozenEvents(CapturedNoteEvent* dst, size_t maxCount) const noexcept
     {
         const size_t n = std::min(frozenCount, maxCount);
@@ -120,8 +153,10 @@ public:
     }
 
     /**
-     * Collects all frozen events whose beatOffset lies in (prevPhase, currPhase] with wrap-around.
-     * Applies per-cycle mutation probability when wrapping across bar boundary.
+     * Fires `onEvent` for every frozen note whose loop offset falls within the
+     * interval `(prevBeat, currBeat]` (modulo `loopLengthBeats`). When the loop
+     * wraps past the bar boundary and `mutationRate > 0`, gently mutates a
+     * probabilistic subset of pitches and velocities via `mutatePitch`.
      */
     template <typename Callback, typename MutateFn>
     void collectReplayEvents(double prevBeat, double currBeat, float mutationRate,
@@ -137,6 +172,7 @@ public:
 
         const bool wrapped = currPhase < prevPhase;
 
+        // Apply subtle evolutionary drift once per loop wrap when Mutation > 0
         if (wrapped && mutationRate > 0.001f)
         {
             for (size_t i = 0; i < frozenCount; ++i)
@@ -150,6 +186,7 @@ public:
             }
         }
 
+        // Trigger all notes crossed during this transport slice
         for (size_t i = 0; i < frozenCount; ++i)
         {
             const auto& ev = frozen[i];
@@ -170,8 +207,8 @@ public:
     }
 
 private:
-    std::array<CapturedNoteEvent, kMaxEvents> history {};
-    std::array<CapturedNoteEvent, kMaxEvents> frozen {};
+    std::array<CapturedNoteEvent, kMaxEvents> history {};  ///< Rolling retrospective capture buffer
+    std::array<CapturedNoteEvent, kMaxEvents> frozen {};   ///< Sorted frozen loop phrase
     size_t writeHead = 0;
     size_t frozenCount = 0;
     double loopLengthBeats = 8.0;

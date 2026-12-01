@@ -1,3 +1,8 @@
+# ==============================================================================
+# SEQ Lens — GitHub Actions Release & CI Workflow (MIT Open Source, Daz Corp)
+# Builds macOS Universal (arm64 + x86_64) AU/VST3/PKG and Windows x64 VST3.
+# ==============================================================================
+
 name: Build SEQ Lens (Daz Corp) — macOS PKG/AU/VST3 & Windows VST3
 
 on:

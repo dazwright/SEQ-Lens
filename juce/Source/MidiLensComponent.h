@@ -1,3 +1,11 @@
+/**
+ * @file MidiLensComponent.h
+ * @brief Lock-free MIDI event & lookahead snapshot queues plus the 60fps CRT
+ *        Physics Stage, Real-Time Piano-Roll Lens, and Dual Analog VU Meters.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -12,6 +20,7 @@
 
 namespace dazcorp {
 
+/** Historical MIDI note bar pushed from the audio thread into `MidiVisualFifo`. */
 struct MidiLensEvent
 {
     int midiNote = 60;
@@ -25,6 +34,7 @@ struct MidiLensEvent
     bool active = false;
 };
 
+/** Predicted future note event rendered to the right of the center playhead. */
 struct UpcomingLensEvent
 {
     int midiNote = 60;
@@ -37,6 +47,11 @@ struct UpcomingLensEvent
     bool fromLoop = false;
 };
 
+/**
+ * Complete transport, physics, articulation, loop, and chord-track snapshot
+ * transferred from the audio thread so the GUI can deterministically simulate
+ * 2.6 seconds of upcoming MIDI notes off the audio thread.
+ */
 struct LookaheadSnapshot
 {
     static constexpr size_t kMaxFrozenPreview = 64;
@@ -220,7 +235,7 @@ private:
     double displaySimTimeSec = 0.0;
     bool cachedIsPlaying = false;
 
-    // Smooth GUI-side phosphor motion trails for Vector Plane, Pendulum, Marbles, Flock & Ricochet
+    // Smooth GUI-side phosphor motion trails for Vector Plane, Pendulum, Galton Drop, Flock & Ricochet
     int lastTrailEngine = -1;
     std::array<TrailPoint, kTrailLen> primaryTrail {};
     std::array<std::array<TrailPoint, 10>, 8> multiTrails {};

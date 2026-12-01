@@ -1,3 +1,14 @@
+/**
+ * @file PluginProcessor.h
+ * @brief Main JUCE AudioProcessor declaration for the SEQ Lens MIDI FX plugin.
+ *
+ * Manages the APVTS parameter tree, real-time physics stepping, DAW transport
+ * synchronization, sample-accurate MIDI Note-Off/ratchet scheduling, loop capture,
+ * chord progression quantization, and lock-free UI telemetry publishing.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -11,6 +22,7 @@
 
 namespace dazcorp {
 
+/** Queued sample-accurate MIDI Note-Off event stored in a fixed-size pool. */
 struct ScheduledMidiNoteOff
 {
     bool active = false;
@@ -19,6 +31,7 @@ struct ScheduledMidiNoteOff
     int64_t offSamplePosition = 0;
 };
 
+/** Queued sample-accurate ratchet retrigger hit (2x..4x bursts). */
 struct ScheduledRatchetHit
 {
     bool active = false;
@@ -31,6 +44,7 @@ struct ScheduledRatchetHit
     bool accent = false;
 };
 
+/** Indices into `paramRanges` for all dials supporting right-drag random range arcs. */
 enum class RangeParamSlot : int
 {
     TempoBpm = 0,
@@ -49,12 +63,17 @@ enum class RangeParamSlot : int
     Count
 };
 
+/** Lock-free range modulation state shared between UI rotary sliders and audio thread. */
 struct AtomicRangeState
 {
     std::atomic<bool> active { false };
     std::atomic<float> endNormalized { 0.5f };
 };
 
+/**
+ * Primary JUCE AudioProcessor implementing SEQ Lens as an AU/VST3/Standalone
+ * MIDI FX generator. All real-time audio-thread paths are allocation-free.
+ */
 class SEQLensAudioProcessor : public juce::AudioProcessor
 {
 public:
@@ -85,6 +104,7 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
+    /** Builds the complete APVTS parameter schema exposed to host automation. */
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     juce::AudioProcessorValueTreeState apvts;
@@ -96,10 +116,12 @@ public:
     std::atomic<bool>& getLoopFrozenAtomic() noexcept { return loopFrozenState; }
     std::atomic<double>& getBeatPositionAtomic() noexcept { return beatPositionAtomic; }
 
+    /** Updates or queries a dial's right-drag random range state (UI <-> Audio lock-free). */
     void setParamRange(RangeParamSlot slot, bool active, float endNormalized) noexcept;
     bool isParamRangeActive(RangeParamSlot slot) const noexcept;
     float getParamRangeEndNormalized(RangeParamSlot slot) const noexcept;
 
+    /** Notifies the processor whether an editor window is open to skip lookahead copies when closed. */
     void setEditorOpen(bool open) noexcept
     {
         editorOpen.store(open, std::memory_order_relaxed);
@@ -107,9 +129,11 @@ public:
             forceLookaheadPublish.store(true, std::memory_order_relaxed);
     }
 
+    /** Signals the audio thread to clear the retrospective loop capture buffer on the next block. */
     void triggerClearLoopCapture() noexcept { clearLoopRequested.store(true, std::memory_order_relaxed); }
 
 private:
+    /** Direct raw parameter pointers cached once in the constructor to avoid string lookups on the audio thread. */
     struct CachedParams
     {
         std::atomic<float>* sequencerEngine = nullptr;

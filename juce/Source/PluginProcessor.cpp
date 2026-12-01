@@ -1,9 +1,18 @@
+/**
+ * @file PluginProcessor.cpp
+ * @brief Real-time MIDI processing, DAW playhead sync, APVTS parameter layout,
+ *        note articulation/ratchet scheduling, and preset serialization for SEQ Lens.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
 
 namespace dazcorp {
 
+/** Canonical APVTS string identifiers shared between Processor, Editor, and preset XML. */
 namespace ParamIDs {
     static constexpr const char* sequencerEngine = "sequencerEngine";
     static constexpr const char* syncToDaw       = "syncToDaw";
@@ -56,6 +65,9 @@ namespace ParamIDs {
     static constexpr const char* chordFollowOn   = "chordFollowOn";
     static constexpr const char* chordGridBars   = "chordGridBars";
     static constexpr const char* chordMatchMode  = "chordMatchMode";
+
+    // UI Preferences
+    static constexpr const char* showTooltips    = "showTooltips";
 }
 
 SEQLensAudioProcessor::SEQLensAudioProcessor()
@@ -133,7 +145,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
     p.push_back(std::make_unique<juce::AudioParameterFloat>(
         ParamIDs::speedMult, "Physics Speed", juce::NormalisableRange<float>(0.25f, 4.0f, 0.01f, 0.6f), 1.0f));
 
-    // Duration from 1/64th notes up to 4-bar drones (MuseBud style)
+    // Note duration from rapid 1/64th plucks up to 4-bar sustained drones
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::durationDiv, "Note Duration", ScaleQuantizer::getDurationLabels(), 2));
 
@@ -209,6 +221,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SEQLensAudioProcessor::creat
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         ParamIDs::chordMatchMode, "Chord Alignment", juce::StringArray{ "Follow Key", "Chord Tones" }, 0));
 
+    // UI Preferences (saved with session state)
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        ParamIDs::showTooltips, "Show Tooltips", true));
+
     return { p.begin(), p.end() };
 }
 
@@ -280,6 +296,10 @@ float SEQLensAudioProcessor::getParamRangeEndNormalized(RangeParamSlot slot) con
     return idx < paramRanges.size() ? paramRanges[idx].endNormalized.load(std::memory_order_relaxed) : 0.5f;
 }
 
+/**
+ * Samples a ranged parameter on the audio thread: returns the exact base value
+ * when no right-drag range is active, or a uniform random draw within [base, end].
+ */
 float SEQLensAudioProcessor::sampleRangedParam(RangeParamSlot slot) noexcept
 {
     const auto idx = static_cast<size_t>(slot);
@@ -302,6 +322,11 @@ float SEQLensAudioProcessor::sampleRangedParam(RangeParamSlot slot) noexcept
     return lo + rng.nextFloat() * (hi - lo);
 }
 
+/**
+ * Emits a quantized MIDI Note-On, optional CC65/CC5 portamento messages,
+ * monophonic voice choke Note-Offs, future ratchet retriggers, and pushes the
+ * event to the lock-free visual FIFO for the Real-Time MIDI Lens.
+ */
 void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
                                           int sampleOffset,
                                           int midiNote,
@@ -381,6 +406,7 @@ void SEQLensAudioProcessor::emitNoteEvent(juce::MidiBuffer& midiOut,
                     clampedRatchets, enableGlide, accent, fromLoop);
 }
 
+/** Emits any scheduled ratchet Note-Ons and Note-Offs falling within the current audio block. */
 void SEQLensAudioProcessor::flushScheduledEvents(juce::MidiBuffer& midiOut, int numSamples)
 {
     const int64_t blockStart = totalSamplesElapsed;
@@ -409,6 +435,13 @@ void SEQLensAudioProcessor::flushScheduledEvents(juce::MidiBuffer& midiOut, int 
     }
 }
 
+/**
+ * Real-time audio/MIDI block callback:
+ * 1. Syncs BPM, time signature, and bar position from the host DAW playhead.
+ * 2. Steps the active physics engine or replays the frozen loop buffer.
+ * 3. Quantizes pitches through the active Chord Track (or global Key Lock).
+ * 4. Publishes 60fps lookahead state snapshots while an editor window is open.
+ */
 void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;

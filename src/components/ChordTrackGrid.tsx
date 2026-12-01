@@ -1,3 +1,9 @@
+/**
+ * Expandable 8, 16, or 32-bar Chord Progression Grid for the Follow Chords mode.
+ * Allows adding, deleting, inline-renaming, quick-editing, dragging, and resizing
+ * bar-aligned chord blocks, loading popular progressions transposed to the selected Root,
+ * and clicking any bar on the ruler to cue the playhead.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { ChordBlock, ChordGridBars, ChordMatchMode, ScaleId } from '../engine/types';
@@ -11,7 +17,7 @@ import {
   resolveActiveHarmony,
 } from '../engine/chords';
 import { ROOT_NAMES, SCALES } from '../engine/scales';
-import { ControlTooltip, TooltipSpec } from './ControlTooltip';
+import { ControlTooltip, TooltipSpec, useTooltipsEnabled } from './ControlTooltip';
 
 interface ChordTrackGridProps {
   chords: ChordBlock[];
@@ -31,6 +37,7 @@ interface ChordTrackGridProps {
   presetTooltip: TooltipSpec;
 }
 
+/** Active pointer drag operation on a chord block. */
 type DragMode = 'move' | 'resize-left' | 'resize-right';
 
 interface DragState {
@@ -57,6 +64,7 @@ const QUICK_QUALITIES = [
 
 const SUGGESTED_NEW_CHORDS = ['Am', 'F', 'C', 'G', 'Dm', 'Em', 'Bm', 'D', 'A', 'E'];
 
+/** Computes the non-overlapping bar boundaries (`minStartBar`, `maxEndBar`) for dragging `chordId`. */
 function computeNeighbors(chords: ChordBlock[], chordId: string, totalBars: number) {
   const sorted = [...chords].sort((a, b) => a.startBar - b.startBar);
   const idx = sorted.findIndex((c) => c.id === chordId);
@@ -65,6 +73,7 @@ function computeNeighbors(chords: ChordBlock[], chordId: string, totalBars: numb
   return { minStartBar: prevEnd, maxEndBar: nextStart };
 }
 
+/** Returns the first unoccupied bar index in [0, totalBars - 1], or `null` if the grid is full. */
 function findFirstOpenBar(chords: ChordBlock[], totalBars: number): number | null {
   const occupied = new Array<boolean>(totalBars).fill(false);
   for (const c of chords) {
@@ -76,6 +85,7 @@ function findFirstOpenBar(chords: ChordBlock[], totalBars: number): number | nul
   return idx === -1 ? null : idx;
 }
 
+/** Calculates how many consecutive empty bars exist starting at `startBar` before the next chord or grid end. */
 function maxSpanFromBar(chords: ChordBlock[], startBar: number, totalBars: number): number {
   let end = totalBars;
   for (const c of chords) {
@@ -86,6 +96,7 @@ function maxSpanFromBar(chords: ChordBlock[], startBar: number, totalBars: numbe
   return Math.max(1, end - startBar);
 }
 
+/** Interactive timeline editor for the Follow Chords progression track. */
 export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
   chords,
   totalBars,
@@ -103,6 +114,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
   matchModeTooltip,
   presetTooltip,
 }) => {
+  const tooltipsEnabled = useTooltipsEnabled();
   const [selectedId, setSelectedId] = useState<string | null>(chords[0]?.id ?? null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -116,12 +128,14 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     [chords]
   );
 
+  // Keep selection valid if chords are replaced by a preset or deleted
   useEffect(() => {
     if (selectedId && !chords.some((c) => c.id === selectedId)) {
       setSelectedId(chords[0]?.id ?? null);
     }
   }, [chords, selectedId]);
 
+  // Focus and select all text whenever inline chord renaming opens
   useEffect(() => {
     if (editingId && inlineInputRef.current) {
       inlineInputRef.current.focus();
@@ -149,6 +163,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
   const selectedChord = sortedChords.find((c) => c.id === selectedId) ?? null;
   const selectedParsed = selectedChord ? parseChordSymbol(selectedChord.name) : null;
 
+  /** Saves an in-progress inline chord rename and closes the text field. */
   const commitInlineEdit = () => {
     if (!editingId) return;
     const cleaned = draftName.trim();
@@ -160,15 +175,15 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     setEditingId(null);
   };
 
+  /** Inserts a new chord block at an empty bar and immediately opens inline rename. */
   const handleAddChordAtBar = (barIndex: number) => {
-    // Check bar isn't occupied
     const occupied = chords.some(
       (c) => barIndex >= c.startBar && barIndex < c.startBar + c.lengthBars
     );
     if (occupied) return;
 
     const available = maxSpanFromBar(chords, barIndex, totalBars);
-    const defaultSpan = Math.min(available, totalBars >= 16 ? 2 : 2);
+    const defaultSpan = Math.min(available, 2);
     const nextName = SUGGESTED_NEW_CHORDS[chords.length % SUGGESTED_NEW_CHORDS.length];
     const newId = `ch-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const newBlock: ChordBlock = {
@@ -183,13 +198,13 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     setDraftName(nextName);
   };
 
+  /** Places a chord in the first open bar, or splits the longest chord if the grid is full. */
   const handleAddChordAuto = () => {
     const openBar = findFirstOpenBar(chords, totalBars);
     if (openBar !== null) {
       handleAddChordAtBar(openBar);
       return;
     }
-    // If grid is completely full, split the longest chord in half to make room
     const longest = [...chords].sort((a, b) => b.lengthBars - a.lengthBars)[0];
     if (!longest || longest.lengthBars < 2) return;
     const firstHalf = Math.ceil(longest.lengthBars / 2);
@@ -211,6 +226,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     setDraftName(nextName);
   };
 
+  /** Removes a chord block by ID and shifts selection to the next remaining chord. */
   const handleDeleteChord = (id: string) => {
     const next = chords.filter((c) => c.id !== id);
     onChangeChords(next);
@@ -218,6 +234,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     if (selectedId === id) setSelectedId(next[0]?.id ?? null);
   };
 
+  /** Initiates a move or left/right edge resize drag while respecting neighboring chord bounds. */
   const startDrag = (
     e: React.PointerEvent,
     chord: ChordBlock,
@@ -238,6 +255,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     });
   };
 
+  // Track window pointer movement while dragging/resizing a chord block across bar columns
   useEffect(() => {
     if (!dragState) return;
 
@@ -288,6 +306,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     };
   }, [dragState, chords, totalBars, onChangeChords]);
 
+  /** Supports Delete/Backspace keyboard removal of the selected chord block. */
   const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (editingId) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
@@ -296,6 +315,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     }
   };
 
+  /** Replaces the root pitch of the selected chord while preserving its quality suffix. */
   const applyQuickRoot = (rootText: string) => {
     if (!selectedChord) return;
     const match = selectedChord.name.trim().match(/^([A-Ga-g])([#b♯♭]?)(.*)$/);
@@ -306,6 +326,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
     );
   };
 
+  /** Replaces the quality suffix of the selected chord while preserving its root pitch. */
   const applyQuickQuality = (suffix: string) => {
     if (!selectedChord) return;
     const match = selectedChord.name.trim().match(/^([A-Ga-g])([#b♯♭]?)(.*)$/);
@@ -482,7 +503,11 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                   key={barIdx}
                   type="button"
                   onClick={() => onSeekBar?.(barIdx)}
-                  title={`Click to cue playhead to Bar ${barIdx + 1} (syncs to DAW playhead automatically in VST3/AU)`}
+                  title={
+                    tooltipsEnabled
+                      ? `Click to cue playhead to Bar ${barIdx + 1} (syncs to DAW playhead automatically in VST3/AU)`
+                      : undefined
+                  }
                   className={`py-1 px-1 text-center font-mono-tech text-[9.5px] leading-none border-r last:border-r-0 transition-colors cursor-pointer ${
                     isPhraseStart ? 'border-l border-l-[#4e5764]' : ''
                   } ${
@@ -515,7 +540,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                     key={barIdx}
                     type="button"
                     onClick={() => handleAddChordAtBar(barIdx)}
-                    title={`Click to add a chord at Bar ${barIdx + 1}`}
+                    title={tooltipsEnabled ? `Click to add a chord at Bar ${barIdx + 1}` : undefined}
                     className={`group h-full border-r last:border-r-0 flex items-center justify-center transition-colors cursor-pointer ${
                       isPhraseStart ? 'border-l border-l-[#3c4552]' : ''
                     } ${
@@ -530,7 +555,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
               })}
             </div>
 
-            {/* Chord Blocks */}
+            {/* Draggable & Resizable Chord Blocks */}
             {sortedChords.map((chord) => {
               const parsed = parseChordSymbol(chord.name);
               const toneList = parsed.valid ? getChordToneNames(parsed).join(' ') : 'Invalid';
@@ -571,7 +596,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                   {/* Left Drag Handle */}
                   <div
                     onPointerDown={(e) => startDrag(e, chord, 'resize-left')}
-                    title="Drag left edge to adjust start bar"
+                    title={tooltipsEnabled ? 'Drag left edge to adjust start bar' : undefined}
                     className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center group/lh"
                   >
                     <span className="w-[2px] h-5 rounded-full bg-[#64748b]/50 group-hover/lh:bg-[#fbbf24]" />
@@ -580,7 +605,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                   {/* Right Drag Handle */}
                   <div
                     onPointerDown={(e) => startDrag(e, chord, 'resize-right')}
-                    title="Drag right edge to resize chord bar length"
+                    title={tooltipsEnabled ? 'Drag right edge to resize chord bar length' : undefined}
                     className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center group/rh"
                   >
                     <span className="w-[2px] h-5 rounded-full bg-[#64748b]/50 group-hover/rh:bg-[#fbbf24]" />
@@ -590,7 +615,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                   <button
                     type="button"
                     aria-label={`Delete chord ${chord.name}`}
-                    title="Delete chord"
+                    title={tooltipsEnabled ? 'Delete chord' : undefined}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -628,7 +653,11 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
                         setEditingId(chord.id);
                         setDraftName(chord.name);
                       }}
-                      title="Click to rename chord (e.g. A, Am, Bm, F#m7, Cmaj7, G7)"
+                      title={
+                        tooltipsEnabled
+                          ? 'Click to rename chord (e.g. A, Am, Bm, F#m7, Cmaj7, G7)'
+                          : undefined
+                      }
                       className="font-mono-tech text-xs font-bold tracking-tight leading-tight truncate max-w-full hover:underline cursor-text"
                     >
                       {chord.name}

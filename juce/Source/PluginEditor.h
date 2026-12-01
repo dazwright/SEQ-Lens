@@ -1,3 +1,14 @@
+/**
+ * @file PluginEditor.h
+ * @brief Main JUCE AudioProcessorEditor faceplate layout for SEQ Lens.
+ *
+ * Hosts the brushed-steel & walnut stereo chassis, the 60fps CRT `MidiLensComponent`,
+ * optional expandable Chord Progression Grid, optional Ricochet 4-Wall customizer,
+ * and three recessed hardware control sections wired via APVTS attachments.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -10,6 +21,11 @@
 
 namespace dazcorp {
 
+/**
+ * Resizable hardware-styled plugin GUI editor for SEQ Lens.
+ * Caches the static brushed-steel and walnut chassis backdrop into an offscreen
+ * `juce::Image` (`chassisBgCache`) so repaints remain fast and lightweight.
+ */
 class SEQLensAudioProcessorEditor : public juce::AudioProcessorEditor
 {
 public:
@@ -20,6 +36,7 @@ public:
     void resized() override;
 
 private:
+    /** Composite rotary dial with engraved label and APVTS parameter attachment. */
     struct LabeledKnob
     {
         RangedRotarySlider slider;
@@ -65,6 +82,7 @@ private:
     void setKnobEnabled(LabeledKnob& target, bool enabled);
     void updateControlAvailability();
     void updateContextTooltips();
+    void syncTooltipWindowState();
     void updateRangeSummaryButton();
     void updateWallControlStates();
     void clearAllParameterRanges();
@@ -76,6 +94,8 @@ private:
     MidiLensComponent lensComponent;
 
     // Top Header Controls
+    juce::ToggleButton tooltipsToggle { "Tooltips" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> tooltipsAtt;
     LabeledCombo engineCombo;
     juce::TextButton clearRangesButton { "Clear Ranges" };
 
@@ -135,7 +155,8 @@ private:
     float sec2InnerDividerY = 0.0f;
     float sec3InnerDividerY = 0.0f;
 
-    juce::TooltipWindow tooltipWindow { this, 420 };
+    /** Lazily instantiated while Tooltips are enabled; reset when unchecked so hover popups stop immediately. */
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SEQLensAudioProcessorEditor)
 };

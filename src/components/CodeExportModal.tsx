@@ -1,8 +1,14 @@
+/**
+ * Source inspection and ZIP export modal allowing users to browse, copy, or
+ * download the complete open-source SEQ Lens JUCE 8 C++17 VST3/AU project,
+ * MIT license, and GitHub Actions build workflow directly from the Web Studio.
+ */
 import React, { useState } from 'react';
 import { Copy, Check, Download, X } from 'lucide-react';
 import { createZipBlob } from '../engine/zipBuilder';
 
-// Load exact repository JUCE C++ & GitHub Actions files via Vite raw imports
+// Load exact repository MIT license, JUCE C++ sources, and GitHub Actions workflow via Vite raw imports
+import licenseTxt from '../../LICENSE?raw';
 import workflowYml from '../../.github/workflows/build-seq-lens.yml?raw';
 import cmakeLists from '../../juce/CMakeLists.txt?raw';
 import scaleQuantizerH from '../../juce/Source/ScaleQuantizer.h?raw';
@@ -25,7 +31,9 @@ interface SourceFileItem {
   content: string;
 }
 
+/** Ordered list of repository files exposed in the viewer and bundled into the exported ZIP. */
 const SOURCE_FILES: SourceFileItem[] = [
+  { path: 'LICENSE', label: 'LICENSE (MIT)', content: licenseTxt },
   { path: '.github/workflows/build-seq-lens.yml', label: 'GitHub Actions CI/CD (.yml)', content: workflowYml },
   { path: 'juce/CMakeLists.txt', label: 'CMakeLists.txt (JUCE 8)', content: cmakeLists },
   { path: 'juce/Source/PluginProcessor.h', label: 'PluginProcessor.h', content: processorH },
@@ -48,6 +56,7 @@ interface CodeExportModalProps {
   onClose: () => void;
 }
 
+/** Modal dialog displaying repository source files with one-click copy and ZIP download. */
 export const CodeExportModal: React.FC<CodeExportModalProps> = ({ open, onClose }) => {
   const [selectedPath, setSelectedPath] = useState<string>(SOURCE_FILES[0].path);
   const [copied, setCopied] = useState(false);
@@ -56,6 +65,7 @@ export const CodeExportModal: React.FC<CodeExportModalProps> = ({ open, onClose 
 
   const activeFile = SOURCE_FILES.find((f) => f.path === selectedPath) ?? SOURCE_FILES[0];
 
+  /** Copies the currently inspected file's text to the clipboard. */
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(activeFile.content);
@@ -66,6 +76,7 @@ export const CodeExportModal: React.FC<CodeExportModalProps> = ({ open, onClose 
     }
   };
 
+  /** Packs all listed repository files into an uncompressed ZIP and triggers browser download. */
   const handleDownloadZip = () => {
     const blob = createZipBlob(
       SOURCE_FILES.map((f) => ({ path: f.path, content: f.content }))
@@ -95,7 +106,7 @@ export const CodeExportModal: React.FC<CodeExportModalProps> = ({ open, onClose 
               SEQ Lens Native VST3 / AU MIDI FX Build Package
             </h2>
             <p className="text-xs text-[#9ea6b0] mt-0.5">
-              Daz Corp · JUCE 8 C++17 · AU MIDI Processor (Logic Pro MIDI FX) · macOS Universal .pkg + Windows x64 VST3
+              Daz Corp · MIT Open Source · JUCE 8 C++17 · AU MIDI Processor (Logic Pro MIDI FX) · macOS Universal .pkg + Windows x64 VST3
             </p>
           </div>
           <div className="flex items-center gap-2.5 shrink-0">

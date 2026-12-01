@@ -1,3 +1,9 @@
+/**
+ * Context-aware tooltip copy builders for every dial, switch, selector, and
+ * wall keyboard control on the SEQ Lens faceplate.
+ * Tooltip text adapts dynamically to the active physics engine, DAW sync state,
+ * active right-click random ranges, and chord-follow settings.
+ */
 import { TooltipSpec } from '../components/ControlTooltip';
 import {
   DURATION_OPTIONS,
@@ -9,6 +15,7 @@ import {
 } from './types';
 import { ROOT_NAMES, SCALES } from './scales';
 
+/** Per-engine physics descriptions explaining how each macro dial maps to the selected model. */
 const ENGINE_PHYSICS_TOOLTIPS: Record<
   SequencerId,
   {
@@ -20,7 +27,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     speed: string;
   }
 > = {
-  'rene-cartesian': {
+  'vector-plane': {
     summary:
       'A magnetic cursor orbits a 4x4 Cartesian pitch matrix, firing notes when crossing cell borders or clock ticks.',
     gravity: 'Controls magnetic spring attraction pulling the cursor toward the center of the 4x4 grid.',
@@ -29,16 +36,16 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Sets how many quantized scale degrees are mapped across the 16 matrix cells.',
     speed: 'Scales both the magnetic cursor velocity and step clock rate.',
   },
-  'marbles-gravity': {
+  'galton-drop': {
     summary:
-      'Six weighted balls tumble through a Galton pinboard into 16 pitch-memory bins at the bottom.',
-    gravity: 'Controls downward gravitational pull on falling marbles through the pinboard.',
-    friction: 'Absorbs bounce energy when marbles collide with pegs and side walls.',
+      'Six weighted spheres tumble through a Galton pinboard into 16 pitch-memory bins at the bottom.',
+    gravity: 'Controls downward gravitational pull on falling spheres through the pinboard.',
+    friction: 'Absorbs bounce energy when spheres collide with pegs and side walls.',
     chaos: 'Scatters lateral peg deflection and increases the chance of overwriting memory bins.',
     notes: 'Sets the active memory loop length and scale pool sampled by the bins.',
-    speed: 'Accelerates marble drop physics and clock playback tempo.',
+    speed: 'Accelerates sphere drop physics and clock playback tempo.',
   },
-  'turing-orbit': {
+  'flywheel-register': {
     summary:
       'A rotating 16-bit magnetic shift register loops binary patterns under a fixed read head.',
     gravity: 'Not used by Flywheel Register — rotor timing is governed by Speed and Damping.',
@@ -47,7 +54,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Limits the quantized note range decoded from the 8-bit register readout.',
     speed: 'Adjusts rotor angular speed and shift-register clock stepping.',
   },
-  'rozeta-pendulum': {
+  'double-pendulum': {
     summary:
       'A coupled Lagrangian double pendulum triggers notes whenever the lower bob crosses the center axis.',
     gravity: 'Controls gravitational pull on both pendulum arms for faster, punchier swings.',
@@ -56,7 +63,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Defines the number of quantized notes spanned by the lower bob height.',
     speed: 'Scales pendulum simulation time and clock trigger rate.',
   },
-  'wotja-drift': {
+  'gravity-flock': {
     summary:
       'Eight harmonic particles drift around six gravity wells, producing flowing legato phrases.',
     gravity: 'Increases gravitational pull drawing particles tighter around their attractor wells.',
@@ -65,7 +72,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Sets how many scale degrees are mapped vertically across the drift field.',
     speed: 'Multiplies particle orbital velocity and step cadence.',
   },
-  'sq64-kinetic': {
+  'ballistic-rails': {
     summary:
       'Four independent kinetic runners ricochet between rail bumpers, firing notes on impacts and clock steps.',
     gravity: 'Drives forward velocity along all four kinetic rails.',
@@ -74,7 +81,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Controls the quantized note pool distributed along the four lanes.',
     speed: 'Scales runner travel speed and clock division rate.',
   },
-  'play-chance-grid': {
+  'ripple-tank': {
     summary:
       'A 4x4 coupled elastic membrane propagates ripples across neighbors; peak wave height selects pitch.',
     gravity: 'Increases membrane spring tension for faster, higher-frequency wave travel.',
@@ -83,7 +90,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Sets how many quantized notes map to membrane elevation peaks.',
     speed: 'Scales wave propagation rate and step frequency.',
   },
-  'hapax-vector': {
+  'lissajous-loom': {
     summary:
       'Dual harmonic oscillators trace Lissajous vector ribbons whose X/Y coordinates modulate pitch and velocity.',
     gravity: 'Controls the horizontal harmonic frequency driving pitch contour sweeps.',
@@ -92,7 +99,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Sets the quantized scale note count spanned by the ribbon wave.',
     speed: 'Multiplies Lissajous sweep speed and clock evaluation rate.',
   },
-  't1-euclidean': {
+  'planetary-gears': {
     summary:
       'Three concentric Euclidean striker gears distribute evenly spaced rhythmic pulses across rings.',
     gravity: 'Not used by Planetary Gears — Euclidean pulses are purely geometric.',
@@ -101,7 +108,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
     notes: 'Sets the Euclidean cycle step count and active scale degree pool.',
     speed: 'Multiplies gear rotation speed and rhythmic pulse rate.',
   },
-  'stochas-markov': {
+  'markov-web': {
     summary:
       'A glowing traveler leaps along an 8-node spring-filament Markov web according to transition chance.',
     gravity: 'Not used by Markov Web — transitions follow probabilistic graph edges.',
@@ -124,6 +131,7 @@ const ENGINE_PHYSICS_TOOLTIPS: Record<
 const RANGE_HINT = 'Left-drag: set value · Right-drag: random range · Double-click: reset';
 const DIAL_HINT = 'Left-drag or scroll to adjust · Double-click to reset';
 
+/** Formats the active right-click random-range summary for a rangeable dial, if one is set. */
 function formatRangeContext(
   params: SeqLensParams,
   key: RangeableParamKey,
@@ -137,6 +145,7 @@ function formatRangeContext(
   return `Active random range: ${fmt(lo)} to ${fmt(hi)} (right-click dial to clear).`;
 }
 
+/** Builds the tooltip spec for the active sequencer engine selector dropdown. */
 export function getSequencerTooltip(params: SeqLensParams): TooltipSpec {
   const meta = SEQUENCER_LIST.find((s) => s.id === params.engine) ?? SEQUENCER_LIST[0];
   const info = ENGINE_PHYSICS_TOOLTIPS[params.engine];
@@ -148,6 +157,7 @@ export function getSequencerTooltip(params: SeqLensParams): TooltipSpec {
   };
 }
 
+/** Builds a context-aware tooltip spec for any rotary knob on the faceplate. */
 export function getDialTooltip(
   key: RangeableParamKey | 'mutationRate' | 'masterVolume',
   params: SeqLensParams,
@@ -362,6 +372,7 @@ export function getDialTooltip(
   }
 }
 
+/** Maps a parameter key to its short faceplate title for inactive-state tooltips. */
 function formatDialTitle(key: RangeableParamKey | 'mutationRate' | 'masterVolume'): string {
   const labels: Record<RangeableParamKey | 'mutationRate' | 'masterVolume', string> = {
     bpm: 'Tempo',
@@ -383,6 +394,7 @@ function formatDialTitle(key: RangeableParamKey | 'mutationRate' | 'masterVolume
   return labels[key];
 }
 
+/** Explains why a dimmed control is inactive for the current sequencer or sync configuration. */
 function getDisabledBody(
   key: RangeableParamKey | 'mutationRate' | 'masterVolume',
   engineInfo: (typeof ENGINE_PHYSICS_TOOLTIPS)[SequencerId]
@@ -394,6 +406,7 @@ function getDisabledBody(
   return 'This control does not affect the currently selected sequencer.';
 }
 
+/** Builds all faceplate switch, selector, and button tooltips for the current parameter snapshot. */
 export function getSwitchAndSelectorTooltips(params: SeqLensParams) {
   const durMeta = DURATION_OPTIONS.find((d) => d.key === params.duration);
   const rootName = ROOT_NAMES[params.rootNote] ?? 'C';
@@ -501,7 +514,7 @@ export function getSwitchAndSelectorTooltips(params: SeqLensParams) {
     looperWindow: {
       title: 'Looper Capture Window',
       body: 'Sets how many bars of live generative MIDI output are frozen when you engage Freeze Capture.',
-      context: `Capture length: last ${params.loopBars} bar${params.loopBars > 1 ? 's' : ''}.`,
+      context: `Capture length: last ${params.loopBars} bar${params.loopBars > 1 ? '' : 's'}.`,
     } as TooltipSpec,
 
     freezeCapture: {
@@ -543,6 +556,7 @@ export function getSwitchAndSelectorTooltips(params: SeqLensParams) {
   };
 }
 
+/** Builds tooltips for an individual perimeter wall's configuration strip in Ricochet Chamber. */
 export function getWallControlTooltips(wall: WallId, params: SeqLensParams) {
   const cfg = params.wallKeyboards[wall];
   const wallTitle = `${wall.charAt(0).toUpperCase()}${wall.slice(1)} Wall`;

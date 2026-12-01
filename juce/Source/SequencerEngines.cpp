@@ -1,3 +1,11 @@
+/**
+ * @file SequencerEngines.cpp
+ * @brief Implementation of all 11 real-time physics MIDI sequencer engines,
+ *        interactive canvas impulses, boolean gate logic, and state snapshots.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #include "SequencerEngines.h"
 #include <algorithm>
 
@@ -40,13 +48,14 @@ juce::StringArray SequencerEngineBank::getEngineNames()
     };
 }
 
+/** Seeds the 16-cell harmonic pitch matrix and clears Ripple Tank wave arrays. */
 void SequencerEngineBank::initTables()
 {
     for (size_t i = 0; i < 16; ++i)
     {
         gridPitch[i] = std::fmod(static_cast<float>(i * 5 + 3) / 16.0f, 1.0f);
         gridFlash[i] = 0.0f;
-        marblesMemory[i] = gridPitch[i];
+        dropMemory[i] = gridPitch[i];
         waveHeight[i] = 0.0f;
         waveVel[i] = 0.0f;
     }
@@ -55,37 +64,44 @@ void SequencerEngineBank::initTables()
 void SequencerEngineBank::resetAll()
 {
     initTables();
-    reneX = 0.35f;
-    reneY = 0.42f;
-    reneVx = 0.55f;
-    reneVy = 0.39f;
-    reneLastCell = -1;
 
-    turingReg = 0xB4A9;
-    turingAngle = 0.0f;
-    turingOmega = 2.1f;
-    turingFlipFlash = 0.0f;
+    // 1. Vector Plane
+    vecX = 0.35f;
+    vecY = 0.42f;
+    vecVx = 0.55f;
+    vecVy = 0.39f;
+    vecLastCell = -1;
 
+    // 3. Flywheel Register
+    shiftReg = 0xB4A9;
+    flywheelAngle = 0.0f;
+    flywheelOmega = 2.1f;
+    regFlipFlash = 0.0f;
+
+    // 4. Double Pendulum
     theta1 = 1.75f;
     theta2 = 2.30f;
     omega1 = 0.4f;
     omega2 = -0.55f;
 
-    sqPos = { 0.12f, 0.38f, 0.64f, 0.88f };
-    sqVel = { 0.65f, -0.78f, 0.52f, -0.68f };
-    sqFlash = { 0.0f, 0.0f, 0.0f, 0.0f };
+    // 6. Ballistic Rails
+    railPos = { 0.12f, 0.38f, 0.64f, 0.88f };
+    railVel = { 0.65f, -0.78f, 0.52f, -0.68f };
+    railFlash = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-    hapaxPhaseA = 0.0f;
-    hapaxPhaseB = 1.1f;
+    // 8. Lissajous Loom & 9. Planetary Gears
+    lissajousPhaseA = 0.0f;
+    lissajousPhaseB = 1.1f;
     gearAngle = { 0.0f, 0.4f, 0.9f };
     gearFlash = { 0.0f, 0.0f, 0.0f };
-    t1Step = 0;
+    gearStep = 0;
 
+    // 10. Markov Web
     markovNode = 0;
     markovTarget = 3;
     markovLerp = 0.0f;
 
-    // Seed multi-body particles for Marbles, Wotja, Stochas
+    // Seed multi-body particles shared by Galton Drop, Gravity Flock, and Markov Web
     activeBodyCount = 8;
     for (size_t i = 0; i < VisualSnapshot::kMaxParticles; ++i)
     {
@@ -99,7 +115,7 @@ void SequencerEngineBank::resetAll()
         b.state = static_cast<int>(i % 4);
     }
 
-    // Seed Ricochet Chamber 3 elastic balls and clear 4-wall key flashes
+    // 11. Ricochet Chamber — 3 elastic balls and perimeter key flash states
     ricochetBalls[0] = { 0.34f, 0.36f,  0.46f, -0.34f, 0.9f, 0.032f, 0 };
     ricochetBalls[1] = { 0.66f, 0.44f, -0.41f,  0.39f, 0.9f, 0.032f, 1 };
     ricochetBalls[2] = { 0.50f, 0.64f,  0.35f,  0.43f, 0.9f, 0.032f, 2 };
@@ -152,6 +168,11 @@ void SequencerEngineBank::setEngine(SequencerEngineType type)
     }
 }
 
+/**
+ * Applies a direct physical interaction when the user clicks inside the MIDI Lens
+ * stage. Each engine responds in a physically meaningful way (e.g., launching a
+ * sphere, flipping a shift-register bit, plucking a wave cell, or steering runners).
+ */
 void SequencerEngineBank::injectImpulse(float normX, float normY)
 {
     const float cx = juce::jlimit(0.05f, 0.95f, normX);
@@ -159,12 +180,12 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
 
     switch (activeEngine)
     {
-        case SequencerEngineType::ReneCartesian:
-            reneVx = juce::jlimit(-2.6f, 2.6f, reneVx + (cx - reneX) * 2.0f);
-            reneVy = juce::jlimit(-2.6f, 2.6f, reneVy + (cy - reneY) * 2.0f);
+        case SequencerEngineType::VectorPlane:
+            vecVx = juce::jlimit(-2.6f, 2.6f, vecVx + (cx - vecX) * 2.0f);
+            vecVy = juce::jlimit(-2.6f, 2.6f, vecVy + (cy - vecY) * 2.0f);
             break;
 
-        case SequencerEngineType::MarblesGravity:
+        case SequencerEngineType::GaltonDrop:
             bodies[0].x = cx;
             bodies[0].y = juce::jmin(0.45f, cy);
             bodies[0].vx = juce::jlimit(-1.2f, 1.2f, (cx - 0.5f) * 1.4f);
@@ -172,23 +193,24 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             bodies[0].energy = 1.0f;
             break;
 
-        case SequencerEngineType::TuringOrbit:
+        case SequencerEngineType::FlywheelRegister:
         {
-            turingOmega = juce::jlimit(-10.0f, 10.0f, turingOmega + (cx - 0.5f) * 5.0f);
-            float a = std::atan2(cy - 0.5f, cx - 0.5f) - turingAngle;
+            // Spin the flywheel and invert the bit nearest the clicked angle
+            flywheelOmega = juce::jlimit(-10.0f, 10.0f, flywheelOmega + (cx - 0.5f) * 5.0f);
+            float a = std::atan2(cy - 0.5f, cx - 0.5f) - flywheelAngle;
             a = std::fmod(std::fmod(a, juce::MathConstants<float>::twoPi) + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
             const unsigned bitIdx = static_cast<unsigned>(a / juce::MathConstants<float>::twoPi * 16.0f) & 15u;
-            turingReg ^= static_cast<uint16_t>(1u << bitIdx);
-            turingFlipFlash = 1.0f;
+            shiftReg ^= static_cast<uint16_t>(1u << bitIdx);
+            regFlipFlash = 1.0f;
             break;
         }
 
-        case SequencerEngineType::RozetaPendulum:
+        case SequencerEngineType::DoublePendulum:
             omega1 = juce::jlimit(-9.0f, 9.0f, omega1 + (cx - 0.5f) * 4.0f);
             omega2 = juce::jlimit(-10.5f, 10.5f, omega2 + (cy - 0.5f) * 4.6f);
             break;
 
-        case SequencerEngineType::WotjaDrift:
+        case SequencerEngineType::GravityFlock:
             for (int i = 0; i < 8; ++i)
             {
                 auto& b = bodies[static_cast<size_t>(i)];
@@ -197,17 +219,17 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             }
             break;
 
-        case SequencerEngineType::SQ64Kinetic:
+        case SequencerEngineType::BallisticRails:
         {
             const size_t lane = static_cast<size_t>(juce::jlimit(0, 3, static_cast<int>(cy * 4.0f)));
-            const float sign = sqVel[lane] >= 0.0f ? -1.0f : 1.0f;
-            const float mag = juce::jlimit(0.48f, 1.35f, std::abs(sqVel[lane]) * 1.12f);
-            sqVel[lane] = sign * mag;
-            sqFlash[lane] = 1.0f;
+            const float sign = railVel[lane] >= 0.0f ? -1.0f : 1.0f;
+            const float mag = juce::jlimit(0.48f, 1.35f, std::abs(railVel[lane]) * 1.12f);
+            railVel[lane] = sign * mag;
+            railFlash[lane] = 1.0f;
             break;
         }
 
-        case SequencerEngineType::PlayChanceGrid:
+        case SequencerEngineType::RippleTank:
         {
             const int col = juce::jlimit(0, 3, static_cast<int>(cx * 4.0f));
             const int row = juce::jlimit(0, 3, static_cast<int>(cy * 4.0f));
@@ -216,19 +238,19 @@ void SequencerEngineBank::injectImpulse(float normX, float normY)
             break;
         }
 
-        case SequencerEngineType::HapaxVector:
-            hapaxPhaseA = std::fmod(hapaxPhaseA + (cx - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
-            hapaxPhaseB = std::fmod(hapaxPhaseB + (cy - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
+        case SequencerEngineType::LissajousLoom:
+            lissajousPhaseA = std::fmod(lissajousPhaseA + (cx - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
+            lissajousPhaseB = std::fmod(lissajousPhaseB + (cy - 0.5f) * juce::MathConstants<float>::pi * 0.65f + juce::MathConstants<float>::twoPi, juce::MathConstants<float>::twoPi);
             break;
 
-        case SequencerEngineType::T1Euclidean:
+        case SequencerEngineType::PlanetaryGears:
             gearPulses[0] = juce::jlimit(2, 13, static_cast<int>(cx * 12.0f) + 2);
             gearPulses[1] = juce::jlimit(3, 15, static_cast<int>(cy * 12.0f) + 3);
             gearFlash[0] = 1.0f;
             gearFlash[1] = 1.0f;
             break;
 
-        case SequencerEngineType::StochasMarkov:
+        case SequencerEngineType::MarkovWeb:
         {
             int bestNode = 0;
             float bestDist = 10.0f;
@@ -282,78 +304,81 @@ void SequencerEngineBank::stepPhysics(float dtSeconds, float speedScale, const P
 
     const float dt = juce::jlimit(0.0005f, 0.04f, dtSeconds * juce::jlimit(0.25f, 4.0f, speedScale));
 
+    // Smoothly decay visual trigger flashes across all engines
     for (auto& f : gridFlash)
         f = std::max(0.0f, f - dt * 3.2f);
-    for (auto& f : sqFlash)
+    for (auto& f : railFlash)
         f = std::max(0.0f, f - dt * 3.4f);
     for (auto& f : gearFlash)
         f = std::max(0.0f, f - dt * 3.4f);
-    turingFlipFlash = std::max(0.0f, turingFlipFlash - dt * 3.4f);
+    regFlipFlash = std::max(0.0f, regFlipFlash - dt * 3.4f);
     for (auto& wall : wallKeyFlash)
         for (auto& f : wall)
             f = std::max(0.0f, f - dt * 3.4f);
 
     switch (activeEngine)
     {
-        case SequencerEngineType::ReneCartesian:   stepRene(dt, params); break;
-        case SequencerEngineType::MarblesGravity:  stepMarbles(dt, params); break;
-        case SequencerEngineType::TuringOrbit:     stepTuring(dt, params); break;
-        case SequencerEngineType::RozetaPendulum:  stepRozeta(dt, params); break;
-        case SequencerEngineType::WotjaDrift:      stepWotja(dt, params); break;
-        case SequencerEngineType::SQ64Kinetic:     stepSQ64(dt, params); break;
-        case SequencerEngineType::PlayChanceGrid:  stepPlayGrid(dt, params); break;
-        case SequencerEngineType::HapaxVector:     stepHapax(dt, params); break;
-        case SequencerEngineType::T1Euclidean:     stepT1(dt, params); break;
-        case SequencerEngineType::StochasMarkov:   stepStochas(dt, params); break;
-        case SequencerEngineType::RicochetChamber: stepRicochet(dt, params); break;
+        case SequencerEngineType::VectorPlane:      stepVectorPlane(dt, params); break;
+        case SequencerEngineType::GaltonDrop:       stepGaltonDrop(dt, params); break;
+        case SequencerEngineType::FlywheelRegister: stepFlywheelRegister(dt, params); break;
+        case SequencerEngineType::DoublePendulum:   stepDoublePendulum(dt, params); break;
+        case SequencerEngineType::GravityFlock:     stepGravityFlock(dt, params); break;
+        case SequencerEngineType::BallisticRails:   stepBallisticRails(dt, params); break;
+        case SequencerEngineType::RippleTank:       stepRippleTank(dt, params); break;
+        case SequencerEngineType::LissajousLoom:    stepLissajousLoom(dt, params); break;
+        case SequencerEngineType::PlanetaryGears:   stepPlanetaryGears(dt, params); break;
+        case SequencerEngineType::MarkovWeb:        stepMarkovWeb(dt, params); break;
+        case SequencerEngineType::RicochetChamber:  stepRicochet(dt, params); break;
         default: break;
     }
 }
 
-void SequencerEngineBank::stepRene(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 1: Vector Plane — 2D spring-orbital cursor traversing a 4x4 pitch grid
+// ============================================================================
+void SequencerEngineBank::stepVectorPlane(float dt, const PhysicsParameters& p)
 {
-    // Magnetic spring attraction to cell centers + orbital curl
     const float kSpring = 1.6f + p.gravity * 3.8f;
     const float damp = 0.15f + p.friction * 1.8f;
 
-    const float dx = 0.5f - reneX;
-    const float dy = 0.5f - reneY;
-    const float ax = dx * kSpring - dy * (1.2f + p.chaos * 2.5f) - reneVx * damp;
-    const float ay = dy * kSpring + dx * (1.2f + p.chaos * 2.5f) - reneVy * damp;
+    const float dx = 0.5f - vecX;
+    const float dy = 0.5f - vecY;
+    const float ax = dx * kSpring - dy * (1.2f + p.chaos * 2.5f) - vecVx * damp;
+    const float ay = dy * kSpring + dx * (1.2f + p.chaos * 2.5f) - vecVy * damp;
 
-    reneVx += ax * dt;
-    reneVy += ay * dt;
+    vecVx += ax * dt;
+    vecVy += ay * dt;
 
-    // Maintain minimum kinetic energy so cursor never stalls
-    const float speed = std::hypot(reneVx, reneVy);
+    // Maintain minimum orbital velocity so the cursor never stalls at the center
+    const float speed = std::hypot(vecVx, vecVy);
     const float targetSpeed = 0.45f + p.gravity * 0.85f;
     if (speed < targetSpeed * 0.6f && speed > 0.0001f)
     {
-        reneVx = (reneVx / speed) * targetSpeed;
-        reneVy = (reneVy / speed) * targetSpeed;
+        vecVx = (vecVx / speed) * targetSpeed;
+        vecVy = (vecVy / speed) * targetSpeed;
     }
 
-    reneX += reneVx * dt;
-    reneY += reneVy * dt;
+    vecX += vecVx * dt;
+    vecY += vecVy * dt;
 
-    if (reneX < 0.04f || reneX > 0.96f)
+    if (vecX < 0.04f || vecX > 0.96f)
     {
-        reneVx = -reneVx * 0.94f;
-        reneX = juce::jlimit(0.04f, 0.96f, reneX);
+        vecVx = -vecVx * 0.94f;
+        vecX = juce::jlimit(0.04f, 0.96f, vecX);
     }
-    if (reneY < 0.04f || reneY > 0.96f)
+    if (vecY < 0.04f || vecY > 0.96f)
     {
-        reneVy = -reneVy * 0.94f;
-        reneY = juce::jlimit(0.04f, 0.96f, reneY);
+        vecVy = -vecVy * 0.94f;
+        vecY = juce::jlimit(0.04f, 0.96f, vecY);
     }
 
-    const int col = juce::jlimit(0, 3, static_cast<int>(reneX * 4.0f));
-    const int row = juce::jlimit(0, 3, static_cast<int>(reneY * 4.0f));
+    const int col = juce::jlimit(0, 3, static_cast<int>(vecX * 4.0f));
+    const int row = juce::jlimit(0, 3, static_cast<int>(vecY * 4.0f));
     const int cell = row * 4 + col;
 
-    if (cell != reneLastCell)
+    if (cell != vecLastCell)
     {
-        reneLastCell = cell;
+        vecLastCell = cell;
         gridFlash[static_cast<size_t>(cell)] = 1.0f;
         collisionTriggerPending = true;
         collisionPitchNorm = gridPitch[static_cast<size_t>(cell)];
@@ -363,10 +388,13 @@ void SequencerEngineBank::stepRene(float dt, const PhysicsParameters& p)
     }
 
     activeBodyCount = 1;
-    bodies[0] = { reneX, reneY, reneVx, reneVy, juce::jlimit(0.2f, 1.0f, speed), 0.036f, cell };
+    bodies[0] = { vecX, vecY, vecVx, vecVy, juce::jlimit(0.2f, 1.0f, speed), 0.036f, cell };
 }
 
-void SequencerEngineBank::stepMarbles(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 2: Galton Drop — weighted spheres cascading through 4 rows of pegs
+// ============================================================================
+void SequencerEngineBank::stepGaltonDrop(float dt, const PhysicsParameters& p)
 {
     const float grav = 0.8f + p.gravity * 2.6f;
     const float bounce = juce::jlimit(0.35f, 0.92f, 0.88f - p.friction * 0.5f);
@@ -381,7 +409,7 @@ void SequencerEngineBank::stepMarbles(float dt, const PhysicsParameters& p)
         b.y += b.vy * dt;
         b.energy = std::max(0.15f, b.energy - dt * 1.4f);
 
-        // Galton peg grid collisions (4 rows of pegs)
+        // Staggered peg collisions across 4 horizontal tiers
         for (int row = 0; row < 4; ++row)
         {
             const float py = 0.22f + static_cast<float>(row) * 0.18f;
@@ -412,13 +440,13 @@ void SequencerEngineBank::stepMarbles(float dt, const PhysicsParameters& p)
             b.x = juce::jlimit(0.05f, 0.95f, b.x);
         }
 
-        // Hit bottom collector bin -> trigger note & respawn at top
+        // Bottom collector bin collision triggers a quantized pitch and respawns the sphere
         if (b.y >= 0.93f)
         {
             const int bin = juce::jlimit(0, 15, static_cast<int>(b.x * 16.0f));
             gridFlash[static_cast<size_t>(bin)] = 1.0f;
             collisionTriggerPending = true;
-            collisionPitchNorm = marblesMemory[static_cast<size_t>(bin)];
+            collisionPitchNorm = dropMemory[static_cast<size_t>(bin)];
             collisionVelMod = juce::jlimit(-0.25f, 0.45f, std::abs(b.vy) * 0.35f - 0.1f);
             collisionAccent = (std::abs(b.vy) > 1.15f);
             collisionGlide = (p.chaos > 0.65f && (bin % 3 == 0));
@@ -432,23 +460,26 @@ void SequencerEngineBank::stepMarbles(float dt, const PhysicsParameters& p)
     }
 }
 
-void SequencerEngineBank::stepTuring(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 3: Flywheel Register — rotating 16-bit shift register rotor
+// ============================================================================
+void SequencerEngineBank::stepFlywheelRegister(float dt, const PhysicsParameters& p)
 {
     constexpr float targetOmega = 2.6f;
-    turingOmega += (targetOmega - turingOmega) * dt * (1.2f + p.friction * 3.0f);
-    turingAngle = std::fmod(turingAngle + turingOmega * dt, juce::MathConstants<float>::twoPi);
+    flywheelOmega += (targetOmega - flywheelOmega) * dt * (1.2f + p.friction * 3.0f);
+    flywheelAngle = std::fmod(flywheelAngle + flywheelOmega * dt, juce::MathConstants<float>::twoPi);
 
     activeBodyCount = 16;
     for (int i = 0; i < 16; ++i)
     {
-        const float a = turingAngle + static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 16.0f);
-        const bool bitOn = ((turingReg >> i) & 1u) != 0;
+        const float a = flywheelAngle + static_cast<float>(i) * (juce::MathConstants<float>::twoPi / 16.0f);
+        const bool bitOn = ((shiftReg >> i) & 1u) != 0;
         const float r = bitOn ? 0.34f : 0.22f;
         bodies[static_cast<size_t>(i)] = {
             0.5f + std::cos(a) * r,
             0.5f + std::sin(a) * r,
-            -std::sin(a) * turingOmega * r,
-            std::cos(a) * turingOmega * r,
+            -std::sin(a) * flywheelOmega * r,
+            std::cos(a) * flywheelOmega * r,
             bitOn ? 0.9f : 0.25f,
             bitOn ? 0.026f : 0.014f,
             bitOn ? 1 : 0
@@ -456,9 +487,11 @@ void SequencerEngineBank::stepTuring(float dt, const PhysicsParameters& p)
     }
 }
 
-void SequencerEngineBank::stepRozeta(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 4: Double Pendulum — coupled Lagrangian equations of motion
+// ============================================================================
+void SequencerEngineBank::stepDoublePendulum(float dt, const PhysicsParameters& p)
 {
-    // True Lagrangian double pendulum RK2 integration
     const float g = 4.5f + p.gravity * 9.5f;
     const float l1 = 1.0f;
     const float l2 = 0.92f;
@@ -483,7 +516,7 @@ void SequencerEngineBank::stepRozeta(float dt, const PhysicsParameters& p)
     omega1 = juce::jlimit(-9.0f, 9.0f, (omega1 + alpha1 * dt) * damp);
     omega2 = juce::jlimit(-11.0f, 11.0f, (omega2 + alpha2 * dt) * damp);
 
-    // Gentle parametric drive so pendulum stays alive continuously
+    // Gentle parametric escapement prevents the pendulum from decaying to rest
     const float energy = 0.5f * (omega1 * omega1 + omega2 * omega2);
     if (energy < 1.2f)
         omega1 += (omega1 >= 0.0f ? 1.8f : -1.8f) * dt;
@@ -496,6 +529,7 @@ void SequencerEngineBank::stepRozeta(float dt, const PhysicsParameters& p)
     const float x2 = x1 + 0.21f * std::sin(theta2);
     const float y2 = y1 + 0.21f * std::cos(theta2);
 
+    // Trigger a note whenever the lower bob crosses the center vertical meridian
     const float signNow = (x2 >= 0.5f) ? 1.0f : -1.0f;
     if (signNow != lastCrossSign)
     {
@@ -512,7 +546,10 @@ void SequencerEngineBank::stepRozeta(float dt, const PhysicsParameters& p)
     bodies[1] = { x2, y2, omega2, 0.0f, 1.0f, 0.036f, 1 };
 }
 
-void SequencerEngineBank::stepWotja(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 5: Gravity Flock — 8 particles orbiting 6 harmonic gravity attractors
+// ============================================================================
+void SequencerEngineBank::stepGravityFlock(float dt, const PhysicsParameters& p)
 {
     activeBodyCount = 8;
     const float pull = 0.8f + p.gravity * 2.2f;
@@ -526,7 +563,7 @@ void SequencerEngineBank::stepWotja(float dt, const PhysicsParameters& p)
         const float dy = attractorY[attIdx] - b.y;
         const float dist = std::max(0.05f, std::hypot(dx, dy));
 
-        // Harmonic gravity well + tangential swirl
+        // Central gravity pull + tangential orbital swirl
         b.vx += ((dx / dist) * pull - (dy / dist) * (0.65f + p.chaos) - b.vx * drag) * dt;
         b.vy += ((dy / dist) * pull + (dx / dist) * (0.65f + p.chaos) - b.vy * drag) * dt;
 
@@ -536,38 +573,44 @@ void SequencerEngineBank::stepWotja(float dt, const PhysicsParameters& p)
     }
 }
 
-void SequencerEngineBank::stepSQ64(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 6: Ballistic Rails — 4 horizontal kinetic lanes with bumper collisions
+// ============================================================================
+void SequencerEngineBank::stepBallisticRails(float dt, const PhysicsParameters& p)
 {
     activeBodyCount = 4;
     const float speedMul = 0.6f + p.gravity * 1.5f;
 
     for (size_t i = 0; i < 4; ++i)
     {
-        sqPos[i] += sqVel[i] * speedMul * dt;
-        if (sqPos[i] <= 0.06f || sqPos[i] >= 0.94f)
+        railPos[i] += railVel[i] * speedMul * dt;
+        if (railPos[i] <= 0.06f || railPos[i] >= 0.94f)
         {
-            sqVel[i] = -sqVel[i];
-            sqPos[i] = juce::jlimit(0.06f, 0.94f, sqPos[i]);
-            sqFlash[i] = 1.0f;
-            gridFlash[i * 4 + (sqPos[i] > 0.5f ? 3 : 0)] = 1.0f;
+            railVel[i] = -railVel[i];
+            railPos[i] = juce::jlimit(0.06f, 0.94f, railPos[i]);
+            railFlash[i] = 1.0f;
+            gridFlash[i * 4 + (railPos[i] > 0.5f ? 3 : 0)] = 1.0f;
             collisionTriggerPending = true;
-            collisionPitchNorm = juce::jlimit(0.0f, 1.0f, 0.2f * static_cast<float>(i) + (sqPos[i] > 0.5f ? 0.35f : 0.05f));
+            collisionPitchNorm = juce::jlimit(0.0f, 1.0f, 0.2f * static_cast<float>(i) + (railPos[i] > 0.5f ? 0.35f : 0.05f));
             collisionVelMod = 0.2f;
             collisionAccent = (i == 0);
             collisionGlide = (i == 3);
         }
 
-        bodies[i] = { sqPos[i], 0.18f + 0.21f * static_cast<float>(i), sqVel[i], 0.0f, 0.9f, 0.032f, static_cast<int>(i) };
+        bodies[i] = { railPos[i], 0.18f + 0.21f * static_cast<float>(i), railVel[i], 0.0f, 0.9f, 0.032f, static_cast<int>(i) };
     }
 }
 
-void SequencerEngineBank::stepPlayGrid(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 7: Ripple Tank — 4x4 coupled 2D spring wave membrane
+// ============================================================================
+void SequencerEngineBank::stepRippleTank(float dt, const PhysicsParameters& p)
 {
-    // Coupled 2D spring wave equation across 4x4 grid
     const float tension = 12.0f + p.gravity * 24.0f;
     const float damp = 0.985f - p.friction * 0.04f;
     std::array<float, 16> nextAcc {};
 
+    // Discrete 2D Laplacian across orthogonal neighbors
     for (int r = 0; r < 4; ++r)
     {
         for (int c = 0; c < 4; ++c)
@@ -603,22 +646,28 @@ void SequencerEngineBank::stepPlayGrid(float dt, const PhysicsParameters& p)
     }
 }
 
-void SequencerEngineBank::stepHapax(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 8: Lissajous Loom — dual-phase harmonic ribbon spline
+// ============================================================================
+void SequencerEngineBank::stepLissajousLoom(float dt, const PhysicsParameters& p)
 {
-    hapaxPhaseA = std::fmod(hapaxPhaseA + dt * (1.4f + p.gravity * 2.6f), juce::MathConstants<float>::twoPi);
-    hapaxPhaseB = std::fmod(hapaxPhaseB + dt * (2.1f + p.chaos * 3.1f), juce::MathConstants<float>::twoPi);
+    lissajousPhaseA = std::fmod(lissajousPhaseA + dt * (1.4f + p.gravity * 2.6f), juce::MathConstants<float>::twoPi);
+    lissajousPhaseB = std::fmod(lissajousPhaseB + dt * (2.1f + p.chaos * 3.1f), juce::MathConstants<float>::twoPi);
 
     activeBodyCount = 12;
     for (int i = 0; i < 12; ++i)
     {
         const float t = static_cast<float>(i) / 11.0f;
-        const float x = 0.5f + 0.38f * std::sin(hapaxPhaseA + t * 2.4f);
-        const float y = 0.5f + 0.36f * std::cos(hapaxPhaseB * 1.5f + t * 3.1f);
+        const float x = 0.5f + 0.38f * std::sin(lissajousPhaseA + t * 2.4f);
+        const float y = 0.5f + 0.36f * std::cos(lissajousPhaseB * 1.5f + t * 3.1f);
         bodies[static_cast<size_t>(i)] = { x, y, 0.0f, 0.0f, 1.0f - t * 0.6f, 0.028f - t * 0.012f, i };
     }
 }
 
-void SequencerEngineBank::stepT1(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 9: Planetary Gears — 3 counter-rotating Euclidean pulse rings
+// ============================================================================
+void SequencerEngineBank::stepPlanetaryGears(float dt, const PhysicsParameters& p)
 {
     juce::ignoreUnused(p);
     constexpr float baseRot = 1.75f;
@@ -647,11 +696,14 @@ void SequencerEngineBank::stepT1(float dt, const PhysicsParameters& p)
     }
 }
 
-void SequencerEngineBank::stepStochas(float dt, const PhysicsParameters& p)
+// ============================================================================
+// Engine 10: Markov Web — 8-node probabilistic transition ring
+// ============================================================================
+void SequencerEngineBank::stepMarkovWeb(float dt, const PhysicsParameters& p)
 {
     juce::ignoreUnused(p);
     markovLerp = std::min(1.0f, markovLerp + dt * 4.2f);
-    activeBodyCount = 9; // 8 nodes + 1 traveler ball
+    activeBodyCount = 9; // 8 ring nodes + 1 interpolating traveler
 
     for (int i = 0; i < 8; ++i)
     {
@@ -680,6 +732,9 @@ void SequencerEngineBank::stepStochas(float dt, const PhysicsParameters& p)
     };
 }
 
+// ============================================================================
+// Engine 11: Ricochet Chamber — 3 elastic balls bouncing off 4 wall keyboards
+// ============================================================================
 void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
 {
     for (size_t w = 0; w < 4; ++w)
@@ -698,6 +753,7 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
     const float grav = (p.gravity - 0.12f) * 1.15f;
     const float bounce = juce::jlimit(0.68f, 1.04f, 1.02f - p.friction * 0.34f);
 
+    // Evaluates a ball collision against one of the 4 perimeter wall keyboards
     auto triggerWallHit = [&](int wallIdx, float alongPos, float impactSpeed) noexcept
     {
         const float clamped = juce::jlimit(0.0f, 0.9999f, alongPos);
@@ -705,6 +761,7 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
         const auto& cfg = wallConfigs[static_cast<size_t>(wallIdx)];
         const bool keyOn = ((cfg.keyMask >> static_cast<unsigned>(keyIdx)) & 1u) != 0u;
 
+        // Muted wall or disabled key still shows a subtle dim flash without emitting MIDI
         if (!cfg.enabled || !keyOn)
         {
             wallKeyFlash[static_cast<size_t>(wallIdx)][static_cast<size_t>(keyIdx)] =
@@ -772,7 +829,7 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
             b.energy = 1.0f;
         }
 
-        // Maintain healthy kinetic energy band
+        // Keep ball speeds inside a lively kinetic band so balls never stall or explode
         const float spd = std::hypot(b.vx, b.vy);
         if (spd < 0.28f && spd > 0.0001f)
         {
@@ -786,7 +843,7 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
         }
     }
 
-    // Elastic ball-to-ball collisions
+    // Equal-mass elastic ball-to-ball collisions
     constexpr float minDist = 0.064f;
     for (size_t i = 0; i < ricochetBalls.size(); ++i)
     {
@@ -828,6 +885,10 @@ void SequencerEngineBank::stepRicochet(float dt, const PhysicsParameters& p)
         bodies[i] = ricochetBalls[i];
 }
 
+/**
+ * Combines the engine's Bit A and Bit B streams using the selected boolean gate
+ * and applies edge/retrigger/hold gating against the previous step's state.
+ */
 bool SequencerEngineBank::applyBooleanLogic(bool bitA, bool bitB, LogicGateMode mode,
                                             GateTriggerType gateType, bool& shouldHold)
 {
@@ -874,6 +935,10 @@ void SequencerEngineBank::consumePendingCollision(SequencerTrigger& out, bool& b
     collisionOctaveOffset = 0;
 }
 
+/**
+ * Evaluates either an asynchronous physics collision or a clocked rhythmic step
+ * and returns the resulting `SequencerTrigger` (pitch, accents, glide, logic gate).
+ */
 SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& params, bool clockTickOccurred)
 {
     SequencerTrigger out {};
@@ -896,10 +961,11 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
         if (nextRandFloat() < params.mutationRate)
         {
             gridPitch[mutIdx] = juce::jlimit(0.0f, 1.0f, gridPitch[mutIdx] + (nextRandFloat() - 0.5f) * 0.35f);
-            marblesMemory[mutIdx] = gridPitch[mutIdx];
+            dropMemory[mutIdx] = gridPitch[mutIdx];
         }
     }
 
+    // Ricochet Chamber is strictly collision-driven; other engines support both collision & clock ticks
     if (activeEngine == SequencerEngineType::RicochetChamber)
     {
         if (!collisionTriggerPending)
@@ -919,50 +985,50 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
         // Clock-driven evaluation per sequencer engine
         switch (activeEngine)
         {
-            case SequencerEngineType::ReneCartesian:
+            case SequencerEngineType::VectorPlane:
             {
-                const int col = juce::jlimit(0, 3, static_cast<int>(reneX * 4.0f));
-                const int row = juce::jlimit(0, 3, static_cast<int>(reneY * 4.0f));
+                const int col = juce::jlimit(0, 3, static_cast<int>(vecX * 4.0f));
+                const int row = juce::jlimit(0, 3, static_cast<int>(vecY * 4.0f));
                 const int cell = row * 4 + col;
                 gridFlash[static_cast<size_t>(cell)] = 1.0f;
                 out.pitchNormalized = gridPitch[static_cast<size_t>(cell)];
                 bitA = (gridPitch[static_cast<size_t>(cell)] > 0.12f);
                 bitB = ((col + row) % 2 == 0);
-                out.glideHint = (std::hypot(reneVx, reneVy) > 0.85f);
+                out.glideHint = (std::hypot(vecVx, vecVy) > 0.85f);
                 break;
             }
 
-            case SequencerEngineType::MarblesGravity:
+            case SequencerEngineType::GaltonDrop:
             {
-                marblesMemIdx = (marblesMemIdx + 1) % std::max(1, params.noteCount);
+                dropMemIdx = (dropMemIdx + 1) % std::max(1, params.noteCount);
                 if (nextRandFloat() < params.chaos * 0.65f)
-                    marblesMemory[static_cast<size_t>(marblesMemIdx)] = nextRandFloat();
-                out.pitchNormalized = marblesMemory[static_cast<size_t>(marblesMemIdx)];
+                    dropMemory[static_cast<size_t>(dropMemIdx)] = nextRandFloat();
+                out.pitchNormalized = dropMemory[static_cast<size_t>(dropMemIdx)];
                 bitA = (nextRandFloat() > 0.15f * params.chaos);
-                bitB = (marblesMemory[static_cast<size_t>(marblesMemIdx)] > 0.45f);
+                bitB = (dropMemory[static_cast<size_t>(dropMemIdx)] > 0.45f);
                 out.accentHint = (out.pitchNormalized > 0.78f);
                 break;
             }
 
-            case SequencerEngineType::TuringOrbit:
+            case SequencerEngineType::FlywheelRegister:
             {
-                const uint16_t lsb = turingReg & 1u;
+                const uint16_t lsb = shiftReg & 1u;
                 uint16_t nextBit = lsb;
                 if (nextRandFloat() < params.chaos * 0.5f + params.mutationRate * 0.35f)
                 {
                     nextBit ^= 1u;
-                    turingFlipFlash = 1.0f;
+                    regFlipFlash = 1.0f;
                 }
-                turingReg = static_cast<uint16_t>((turingReg >> 1u) | (nextBit << 15u));
-                const uint8_t byteVal = static_cast<uint8_t>(turingReg & 0xFFu);
+                shiftReg = static_cast<uint16_t>((shiftReg >> 1u) | (nextBit << 15u));
+                const uint8_t byteVal = static_cast<uint8_t>(shiftReg & 0xFFu);
                 out.pitchNormalized = static_cast<float>(byteVal) / 255.0f;
                 bitA = (lsb != 0);
-                bitB = (((turingReg >> 4u) & 1u) != 0);
-                out.accentHint = (((turingReg >> 8u) & 3u) == 3u);
+                bitB = (((shiftReg >> 4u) & 1u) != 0);
+                out.accentHint = (((shiftReg >> 8u) & 3u) == 3u);
                 break;
             }
 
-            case SequencerEngineType::RozetaPendulum:
+            case SequencerEngineType::DoublePendulum:
             {
                 const float norm = juce::jlimit(0.0f, 1.0f, 0.5f + 0.48f * std::sin(theta2));
                 out.pitchNormalized = norm;
@@ -973,7 +1039,7 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
                 break;
             }
 
-            case SequencerEngineType::WotjaDrift:
+            case SequencerEngineType::GravityFlock:
             {
                 const size_t idx = static_cast<size_t>(stepCounter % 8);
                 out.pitchNormalized = juce::jlimit(0.0f, 1.0f, 1.0f - bodies[idx].y);
@@ -984,17 +1050,17 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
                 break;
             }
 
-            case SequencerEngineType::SQ64Kinetic:
+            case SequencerEngineType::BallisticRails:
             {
                 const size_t lane = static_cast<size_t>(stepCounter % 4);
-                out.pitchNormalized = sqPos[lane];
+                out.pitchNormalized = railPos[lane];
                 bitA = true;
-                bitB = (sqVel[lane] > 0.0f);
-                out.ratchetHint = (std::abs(sqPos[lane] - 0.5f) < 0.14f) ? 2 : 1;
+                bitB = (railVel[lane] > 0.0f);
+                out.ratchetHint = (std::abs(railPos[lane] - 0.5f) < 0.14f) ? 2 : 1;
                 break;
             }
 
-            case SequencerEngineType::PlayChanceGrid:
+            case SequencerEngineType::RippleTank:
             {
                 const size_t cell = static_cast<size_t>(stepCounter % 16);
                 waveVel[cell] += 1.6f * (nextRandFloat() < 0.5f ? 1.0f : -1.0f);
@@ -1005,34 +1071,34 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
                 break;
             }
 
-            case SequencerEngineType::HapaxVector:
+            case SequencerEngineType::LissajousLoom:
             {
-                out.pitchNormalized = juce::jlimit(0.0f, 1.0f, 0.5f + 0.46f * std::sin(hapaxPhaseA));
-                out.velocityMod = 0.25f * std::cos(hapaxPhaseB);
-                bitA = (std::sin(hapaxPhaseA * 2.0f) > -0.35f);
-                bitB = (std::cos(hapaxPhaseB) > -0.25f);
-                out.glideHint = (std::abs(std::sin(hapaxPhaseA - hapaxPhaseB)) < 0.3f);
+                out.pitchNormalized = juce::jlimit(0.0f, 1.0f, 0.5f + 0.46f * std::sin(lissajousPhaseA));
+                out.velocityMod = 0.25f * std::cos(lissajousPhaseB);
+                bitA = (std::sin(lissajousPhaseA * 2.0f) > -0.35f);
+                bitB = (std::cos(lissajousPhaseB) > -0.25f);
+                out.glideHint = (std::abs(std::sin(lissajousPhaseA - lissajousPhaseB)) < 0.3f);
                 break;
             }
 
-            case SequencerEngineType::T1Euclidean:
+            case SequencerEngineType::PlanetaryGears:
             {
-                ++t1Step;
+                ++gearStep;
                 const int steps = std::max(4, params.noteCount);
                 const int p0 = juce::jlimit(1, steps, gearPulses[0]);
                 const int p1 = juce::jlimit(1, steps, gearPulses[1]);
-                // Bjorklund / Bresenham Euclidean pulse test
-                bitA = (((t1Step * p0) % steps) < p0);
-                bitB = (((t1Step * p1) % steps) < p1);
+                // Bjorklund / Bresenham Euclidean pulse test across inner & middle rings
+                bitA = (((gearStep * p0) % steps) < p0);
+                bitB = (((gearStep * p1) % steps) < p1);
                 if (bitA) gearFlash[0] = 1.0f;
                 if (bitB) gearFlash[1] = 1.0f;
                 if (bitA && bitB) gearFlash[2] = 1.0f;
-                out.pitchNormalized = std::fmod(static_cast<float>((t1Step * 3 + p0) % steps) / static_cast<float>(steps), 1.0f);
+                out.pitchNormalized = std::fmod(static_cast<float>((gearStep * 3 + p0) % steps) / static_cast<float>(steps), 1.0f);
                 out.accentHint = (bitA && bitB);
                 break;
             }
 
-            case SequencerEngineType::StochasMarkov:
+            case SequencerEngineType::MarkovWeb:
             {
                 markovNode = markovTarget;
                 const int jump = (nextRandFloat() < params.chaos)
@@ -1063,6 +1129,7 @@ SequencerTrigger SequencerEngineBank::evaluateStep(const PhysicsParameters& para
     return out;
 }
 
+/** Publishes a lock-free double-buffered snapshot for the 60fps GUI thread. */
 void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
 {
     if (!publishVisualsEnabled)
@@ -1073,12 +1140,12 @@ void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
     auto& dst = snapshots[writeIdx];
 
     dst.engineIndex = static_cast<int>(activeEngine);
-    dst.phase = hapaxPhaseA;
-    dst.hapaxPhaseB = hapaxPhaseB;
-    dst.secondaryPhase = turingAngle;
-    dst.shiftRegisterBits = turingReg;
-    dst.turingFlipFlash = turingFlipFlash;
-    dst.activeIndex = reneLastCell >= 0 ? reneLastCell : (stepCounter % 16);
+    dst.phase = lissajousPhaseA;
+    dst.lissajousPhaseB = lissajousPhaseB;
+    dst.secondaryPhase = flywheelAngle;
+    dst.shiftRegisterBits = shiftReg;
+    dst.regFlipFlash = regFlipFlash;
+    dst.activeIndex = vecLastCell >= 0 ? vecLastCell : (stepCounter % 16);
     dst.particleCount = activeBodyCount;
     dst.particles = bodies;
     dst.cellValues = gridPitch;
@@ -1088,8 +1155,8 @@ void SequencerEngineBank::publishSnapshot(bool bitA, bool bitB, bool logicOut)
     dst.pendulumAngle2 = theta2;
     dst.attractorX = attractorX;
     dst.attractorY = attractorY;
-    dst.sqPos = sqPos;
-    dst.sqFlash = sqFlash;
+    dst.railPos = railPos;
+    dst.railFlash = railFlash;
     dst.gearAngles = gearAngle;
     dst.gearPulses = gearPulses;
     dst.gearFlash = gearFlash;
@@ -1123,30 +1190,30 @@ EngineSimState SequencerEngineBank::captureSimState() const noexcept
     s.gridPitch = gridPitch;
     s.bodies = bodies;
     s.activeBodyCount = activeBodyCount;
-    s.reneX = reneX;
-    s.reneY = reneY;
-    s.reneVx = reneVx;
-    s.reneVy = reneVy;
-    s.reneLastCell = reneLastCell;
-    s.marblesMemory = marblesMemory;
-    s.marblesMemIdx = marblesMemIdx;
-    s.turingReg = turingReg;
-    s.turingAngle = turingAngle;
-    s.turingOmega = turingOmega;
+    s.vecX = vecX;
+    s.vecY = vecY;
+    s.vecVx = vecVx;
+    s.vecVy = vecVy;
+    s.vecLastCell = vecLastCell;
+    s.dropMemory = dropMemory;
+    s.dropMemIdx = dropMemIdx;
+    s.shiftReg = shiftReg;
+    s.flywheelAngle = flywheelAngle;
+    s.flywheelOmega = flywheelOmega;
     s.theta1 = theta1;
     s.theta2 = theta2;
     s.omega1 = omega1;
     s.omega2 = omega2;
     s.lastCrossSign = lastCrossSign;
-    s.sqPos = sqPos;
-    s.sqVel = sqVel;
+    s.railPos = railPos;
+    s.railVel = railVel;
     s.waveHeight = waveHeight;
     s.waveVel = waveVel;
-    s.hapaxPhaseA = hapaxPhaseA;
-    s.hapaxPhaseB = hapaxPhaseB;
+    s.lissajousPhaseA = lissajousPhaseA;
+    s.lissajousPhaseB = lissajousPhaseB;
     s.gearAngle = gearAngle;
     s.gearPulses = gearPulses;
-    s.t1Step = t1Step;
+    s.gearStep = gearStep;
     s.markovNode = markovNode;
     s.markovLerp = markovLerp;
     s.markovTarget = markovTarget;
@@ -1170,30 +1237,30 @@ void SequencerEngineBank::restoreSimState(const EngineSimState& s) noexcept
     gridPitch = s.gridPitch;
     bodies = s.bodies;
     activeBodyCount = s.activeBodyCount;
-    reneX = s.reneX;
-    reneY = s.reneY;
-    reneVx = s.reneVx;
-    reneVy = s.reneVy;
-    reneLastCell = s.reneLastCell;
-    marblesMemory = s.marblesMemory;
-    marblesMemIdx = s.marblesMemIdx;
-    turingReg = s.turingReg;
-    turingAngle = s.turingAngle;
-    turingOmega = s.turingOmega;
+    vecX = s.vecX;
+    vecY = s.vecY;
+    vecVx = s.vecVx;
+    vecVy = s.vecVy;
+    vecLastCell = s.vecLastCell;
+    dropMemory = s.dropMemory;
+    dropMemIdx = s.dropMemIdx;
+    shiftReg = s.shiftReg;
+    flywheelAngle = s.flywheelAngle;
+    flywheelOmega = s.flywheelOmega;
     theta1 = s.theta1;
     theta2 = s.theta2;
     omega1 = s.omega1;
     omega2 = s.omega2;
     lastCrossSign = s.lastCrossSign;
-    sqPos = s.sqPos;
-    sqVel = s.sqVel;
+    railPos = s.railPos;
+    railVel = s.railVel;
     waveHeight = s.waveHeight;
     waveVel = s.waveVel;
-    hapaxPhaseA = s.hapaxPhaseA;
-    hapaxPhaseB = s.hapaxPhaseB;
+    lissajousPhaseA = s.lissajousPhaseA;
+    lissajousPhaseB = s.lissajousPhaseB;
     gearAngle = s.gearAngle;
     gearPulses = s.gearPulses;
-    t1Step = s.t1Step;
+    gearStep = s.gearStep;
     markovNode = s.markovNode;
     markovLerp = s.markovLerp;
     markovTarget = s.markovTarget;

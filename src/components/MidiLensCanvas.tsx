@@ -1,3 +1,12 @@
+/**
+ * Dual CRT display bay and analog VU meter panel for the SEQ Lens faceplate.
+ * Combines:
+ *   1. Interactive Physics Motion Stage (left canvas) — visualizes the active engine
+ *      and translates pointer clicks/drags into physics impulses or wall-key toggles.
+ *   2. Real-Time MIDI Lens (center canvas) — scrolling piano roll showing past notes
+ *      (left), center playhead beam, and deterministic lookahead notes (right).
+ *   3. Dual Calibrated Analog Panel Meters (right) — MIDI Velocity & MIDI Pitch needles.
+ */
 import React, { useEffect, useRef } from 'react';
 import { PhysicsStateSnapshot } from '../engine/physicsSequencers';
 import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, SequencerId, WallId } from '../engine/types';
@@ -6,44 +15,45 @@ import { resolveActiveHarmony } from '../engine/chords';
 import { VuMeter } from './VuMeter';
 import { ControlTooltip } from './ControlTooltip';
 
+/** Per-engine interaction instructions displayed in the physics CRT header and tooltip. */
 const STAGE_INTERACTION_HINTS: Record<SequencerId, { short: string; detail: string }> = {
-  'rene-cartesian': {
+  'vector-plane': {
     short: 'Click or drag to steer cursor',
     detail: 'Nudges the magnetic cursor toward your pointer to redirect its path across the 4x4 pitch grid.',
   },
-  'marbles-gravity': {
-    short: 'Click to drop marble',
-    detail: 'Releases a marble from the clicked horizontal position so it tumbles through different pegs and pitch bins.',
+  'galton-drop': {
+    short: 'Click to drop sphere',
+    detail: 'Releases a weighted sphere from the clicked horizontal position so it tumbles through different pegs and pitch bins.',
   },
-  'turing-orbit': {
+  'flywheel-register': {
     short: 'Click to flip bit & spin rotor',
     detail: 'Flips the nearest bit on the 16-bit shift register ring and gives the flywheel a spin boost.',
   },
-  'rozeta-pendulum': {
+  'double-pendulum': {
     short: 'Click or drag to push pendulum',
     detail: 'Applies a directional push to both pendulum arms to alter their swing energy and crossing rhythm.',
   },
-  'wotja-drift': {
+  'gravity-flock': {
     short: 'Click or drag to attract flock',
     detail: 'Pulls all drifting harmonic particles toward your pointer to bend their orbits.',
   },
-  'sq64-kinetic': {
+  'ballistic-rails': {
     short: 'Click a rail to reverse runner',
     detail: 'Flips the direction of the runner on whichever of the 4 horizontal rails you click.',
   },
-  'play-chance-grid': {
+  'ripple-tank': {
     short: 'Click or drag to create ripples',
     detail: 'Plucks the clicked membrane cell, sending elastic pitch waves outward across neighboring cells.',
   },
-  'hapax-vector': {
+  'lissajous-loom': {
     short: 'Click or drag to shift phase',
     detail: 'Offsets the dual Lissajous oscillator phases to morph the ribbon shape and melodic contour.',
   },
-  't1-euclidean': {
+  'planetary-gears': {
     short: 'Click or drag to reshape pulses',
     detail: 'Horizontal position changes Ring 1 pulse count and vertical position changes Ring 2 pulse count.',
   },
-  'stochas-markov': {
+  'markov-web': {
     short: 'Click a node to steer path',
     detail: 'Immediately redirects the glowing traveler toward whichever of the 8 web nodes you click.',
   },
@@ -65,6 +75,10 @@ interface MidiLensCanvasProps {
   onToggleWallKey: (wall: WallId, keyIdx: number) => void;
 }
 
+/**
+ * Renders the recessed CRT viewport housing the live physics visualizer,
+ * real-time scrolling MIDI piano-roll lens, and calibrated analog velocity/pitch meters.
+ */
 export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
   params,
   getSnapshot,
@@ -82,6 +96,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
 
   const engineMeta = SEQUENCER_LIST.find((e) => e.id === params.engine) ?? SEQUENCER_LIST[0];
 
+  // Continuous 60fps canvas render loop decoupled from React state re-renders
   useEffect(() => {
     let rafId = 0;
 
@@ -97,6 +112,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [params, getSnapshot, getUpcomingEvents, recentEventsRef]);
 
+  /** Maps pointer events on the physics canvas to either Ricochet wall-key toggles or physics impulses. */
   const handlePointer = (e: React.PointerEvent<HTMLCanvasElement>, isDown: boolean) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / rect.width;
@@ -272,6 +288,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
   );
 };
 
+/** Renders the active physics engine onto the left CRT canvas along with collision sparks. */
 function drawPhysics(
   canvas: HTMLCanvasElement | null,
   params: SeqLensParams,
@@ -305,7 +322,7 @@ function drawPhysics(
   }
 
   switch (params.engine) {
-    case 'rene-cartesian': {
+    case 'vector-plane': {
       const cw = w / 4;
       const ch = h / 4;
       for (let i = 0; i < 16; i++) {
@@ -324,10 +341,10 @@ function drawPhysics(
       }
 
       // Momentum trail
-      if (snap.reneTrail.length > 1) {
-        for (let i = 1; i < snap.reneTrail.length; i++) {
-          const p0 = snap.reneTrail[i - 1];
-          const p1 = snap.reneTrail[i];
+      if (snap.vecTrail.length > 1) {
+        for (let i = 1; i < snap.vecTrail.length; i++) {
+          const p0 = snap.vecTrail[i - 1];
+          const p1 = snap.vecTrail[i];
           ctx.strokeStyle = `rgba(251, 191, 36, ${p1.alpha * 0.7})`;
           ctx.lineWidth = 2.5 * p1.alpha;
           ctx.beginPath();
@@ -338,11 +355,11 @@ function drawPhysics(
       }
 
       // Magnetic playhead orb
-      drawGlowOrb(ctx, snap.reneX * w, snap.reneY * h, 10, '#fbbf24');
+      drawGlowOrb(ctx, snap.vecX * w, snap.vecY * h, 10, '#fbbf24');
       break;
     }
 
-    case 'marbles-gravity': {
+    case 'galton-drop': {
       // Staggered Galton pins
       for (let row = 0; row < 4; row++) {
         const py = (0.22 + row * 0.175) * h;
@@ -362,13 +379,13 @@ function drawPhysics(
       // Bottom collector bins
       const binW = w / 16;
       for (let i = 0; i < 16; i++) {
-        const fl = snap.marblesBinsFlash[i];
+        const fl = snap.dropBinsFlash[i];
         ctx.fillStyle = `rgba(245, 158, 11, ${0.12 + fl * 0.72})`;
         ctx.fillRect(i * binW + 1, h - 18 - fl * 12, binW - 2, 16 + fl * 12);
       }
 
-      // Bouncing marbles & trails
-      for (const m of snap.marbles) {
+      // Falling weighted spheres & trails
+      for (const m of snap.dropBalls) {
         if (m.trail.length > 1) {
           for (let i = 1; i < m.trail.length; i++) {
             ctx.strokeStyle = `rgba(251, 191, 36, ${m.trail[i].alpha * 0.45})`;
@@ -384,7 +401,7 @@ function drawPhysics(
       break;
     }
 
-    case 'turing-orbit': {
+    case 'flywheel-register': {
       const cx = w * 0.5;
       const cy = h * 0.5;
       const outerR = Math.min(w, h) * 0.38;
@@ -408,8 +425,8 @@ function drawPhysics(
       ctx.stroke();
 
       for (let i = 0; i < 16; i++) {
-        const a = snap.turingAngle + (i / 16) * Math.PI * 2;
-        const on = ((snap.turingReg >> i) & 1) === 1;
+        const a = snap.flywheelAngle + (i / 16) * Math.PI * 2;
+        const on = ((snap.shiftReg >> i) & 1) === 1;
         const r = on ? outerR : innerR;
         const px = cx + Math.cos(a) * r;
         const py = cy + Math.sin(a) * r;
@@ -423,22 +440,22 @@ function drawPhysics(
         drawGlowOrb(ctx, px, py, on ? 6.5 : 3.5, on ? '#fbbf24' : '#34d399');
       }
 
-      // Binary register readout in hub
+      // Hexadecimal shift-register readout in hub
       ctx.fillStyle = '#07100c';
       ctx.beginPath();
       ctx.arc(cx, cy, 24, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = snap.turingFlipFlash > 0.2 ? '#fbbf24' : '#3d705c';
+      ctx.strokeStyle = snap.regFlipFlash > 0.2 ? '#fbbf24' : '#3d705c';
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.fillStyle = '#fcd34d';
       ctx.font = '600 10px "IBM Plex Mono"';
       ctx.textAlign = 'center';
-      ctx.fillText(`0x${snap.turingReg.toString(16).toUpperCase().padStart(4, '0')}`, cx, cy + 4);
+      ctx.fillText(`0x${snap.shiftReg.toString(16).toUpperCase().padStart(4, '0')}`, cx, cy + 4);
       break;
     }
 
-    case 'rozeta-pendulum': {
+    case 'double-pendulum': {
       const px = w * 0.5;
       const py = h * 0.34;
       const scale = Math.min(w, h) * 0.28;
@@ -468,7 +485,7 @@ function drawPhysics(
         ctx.stroke();
       }
 
-      // Brass/steel arms
+      // Coupled brass/steel arms
       ctx.strokeStyle = '#d4b27a';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -483,7 +500,7 @@ function drawPhysics(
       break;
     }
 
-    case 'wotja-drift': {
+    case 'gravity-flock': {
       // Gravity well attractors
       for (const att of snap.attractors) {
         const ax = att.x * w;
@@ -495,7 +512,7 @@ function drawPhysics(
         ctx.stroke();
       }
 
-      // Constellation tethers & boids
+      // Constellation tethers & drifting flock bodies
       snap.boids.forEach((b, i) => {
         const att = snap.attractors[i % snap.attractors.length];
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
@@ -517,10 +534,10 @@ function drawPhysics(
       break;
     }
 
-    case 'sq64-kinetic': {
+    case 'ballistic-rails': {
       for (let i = 0; i < 4; i++) {
         const y = (0.18 + i * 0.21) * h;
-        const fl = snap.sqFlash[i];
+        const fl = snap.railFlash[i];
         ctx.strokeStyle = `rgba(94, 234, 212, ${0.3 + fl * 0.5})`;
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -537,12 +554,12 @@ function drawPhysics(
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
         ctx.strokeRect(w * 0.44, y - 12, w * 0.12, 24);
 
-        drawGlowOrb(ctx, snap.sqPos[i] * w, y, 8, i === 0 ? '#fde047' : '#f59e0b');
+        drawGlowOrb(ctx, snap.railPos[i] * w, y, 8, i === 0 ? '#fde047' : '#f59e0b');
       }
       break;
     }
 
-    case 'play-chance-grid': {
+    case 'ripple-tank': {
       const cw = w / 4;
       const ch = h / 4;
       for (let i = 0; i < 16; i++) {
@@ -568,25 +585,25 @@ function drawPhysics(
       break;
     }
 
-    case 'hapax-vector': {
-      if (snap.hapaxNodes.length > 1) {
+    case 'lissajous-loom': {
+      if (snap.lissajousNodes.length > 1) {
         ctx.strokeStyle = '#5eead4';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
-        snap.hapaxNodes.forEach((n, idx) => {
+        snap.lissajousNodes.forEach((n, idx) => {
           if (idx === 0) ctx.moveTo(n.x * w, n.y * h);
           else ctx.lineTo(n.x * w, n.y * h);
         });
         ctx.stroke();
 
-        snap.hapaxNodes.forEach((n, idx) => {
+        snap.lissajousNodes.forEach((n, idx) => {
           drawGlowOrb(ctx, n.x * w, n.y * h, idx === 0 ? 9 : 4.5, idx === 0 ? '#fde047' : '#f59e0b');
         });
       }
       break;
     }
 
-    case 't1-euclidean': {
+    case 'planetary-gears': {
       const cx = w * 0.5;
       const cy = h * 0.52;
       const radii = [Math.min(w, h) * 0.17, Math.min(w, h) * 0.29, Math.min(w, h) * 0.41];
@@ -618,7 +635,7 @@ function drawPhysics(
       break;
     }
 
-    case 'stochas-markov': {
+    case 'markov-web': {
       const cx = w * 0.5;
       const cy = h * 0.5;
       const r = Math.min(w, h) * 0.36;
@@ -836,6 +853,7 @@ function drawPhysics(
   ctx.globalAlpha = 1;
 }
 
+/** Draws a phosphor-glow orb with a warm hot center core on the CRT canvas. */
 function drawGlowOrb(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -858,6 +876,10 @@ function drawGlowOrb(
   ctx.fill();
 }
 
+/**
+ * Renders the Real-Time MIDI Piano-Roll Lens centered on the live playhead (`NOW`),
+ * displaying played note history on the left and deterministic upcoming notes on the right.
+ */
 function drawMidiRoll(
   canvas: HTMLCanvasElement | null,
   pastEvents: MidiNoteEvent[],
@@ -1002,7 +1024,7 @@ function drawMidiRoll(
       }
     }
 
-    // Note labels for currently sounding notes & next 3 upcoming notes approaching center
+    // Note labels for currently sounding notes & next 4 upcoming notes approaching center
     if (isCrossingPlayhead) {
       ctx.fillStyle = '#fffbeb';
       ctx.font = '600 9px "IBM Plex Mono"';

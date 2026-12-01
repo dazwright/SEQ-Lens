@@ -1,3 +1,15 @@
+/**
+ * @file ScaleQuantizer.h
+ * @brief Musical scale tables, note duration mappings, pitch quantization, and
+ *        shared deterministic articulation helpers for SEQ Lens.
+ *
+ * All audio-thread functions in this header are allocation-free and `noexcept`
+ * so both the real-time MIDI processor and the lookahead piano-roll preview
+ * produce identical musical pitches, velocities, ratchets, and gate lengths.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_core/juce_core.h>
@@ -9,6 +21,10 @@
 
 namespace dazcorp {
 
+/**
+ * Enumerates all musical scales supported by the SEQ Lens Key Lock and
+ * Chord Track fallback quantizer. Values match the APVTS "scaleType" choice index.
+ */
 enum class ScaleType : int
 {
     Chromatic = 0,
@@ -26,16 +42,22 @@ enum class ScaleType : int
     Count
 };
 
+/** Fixed-capacity scale table entry (semitone offsets from tonic 0..11). */
 struct ScaleDefinition
 {
-    const char* name;
-    int numNotes;
-    std::array<int, 12> intervals;
+    const char* name;               ///< Display label shown in the Scale ComboBox
+    int numNotes;                   ///< Active number of entries in `intervals`
+    std::array<int, 12> intervals;  ///< Ascending semitone offsets within one octave
 };
 
+/**
+ * Stateless utility class providing musical scale definitions, beat duration
+ * lookups, and zero-allocation pitch quantization from normalized [0, 1] values.
+ */
 class ScaleQuantizer
 {
 public:
+    /** Returns the static table of all 12 built-in musical scale definitions. */
     static const std::array<ScaleDefinition, static_cast<size_t>(ScaleType::Count)>& getScales()
     {
         static const std::array<ScaleDefinition, static_cast<size_t>(ScaleType::Count)> kScales = {{
@@ -47,7 +69,7 @@ public:
             { "Lydian",            7, { 0, 2, 4, 6, 7, 9, 11, 0, 0, 0, 0, 0 } },
             { "Mixolydian",        7, { 0, 2, 4, 5, 7, 9, 10, 0, 0, 0, 0, 0 } },
             { "Pentatonic Maj",    5, { 0, 2, 4, 7, 9, 0, 0, 0, 0, 0, 0, 0 } },
-            { "Pentatonic Min",    5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0 } },
+            { "Pentatonic Min",    5, { 0, 3, 5, 7, 10, 0, 0, 0, 0, 0, 0, 0 } },
             { "Harmonic Minor",    7, { 0, 2, 3, 5, 7, 8, 11, 0, 0, 0, 0, 0 } },
             { "Whole Tone",        6, { 0, 2, 4, 6, 8, 10, 0, 0, 0, 0, 0, 0 } },
             { "Hirajoshi",         5, { 0, 2, 3, 7, 8, 0, 0, 0, 0, 0, 0, 0 } }
@@ -55,18 +77,22 @@ public:
         return kScales;
     }
 
+    /** Pitch class spellings using sharps (indexed by semitone 0 = C .. 11 = B). */
     static constexpr const char* kSharpNoteNames[12] = {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
     };
 
+    /** Pitch class spellings using flats (used when formatting flat-side chords). */
     static constexpr const char* kFlatNoteNames[12] = {
         "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"
     };
 
+    /** UI labels for the 11 clock-synced step/note duration divisions. */
     static constexpr const char* kDurationLabels[11] = {
         "1/64", "1/32", "1/16", "1/16T", "1/8", "1/8T", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars"
     };
 
+    /** Beat lengths (quarter note = 1.0) corresponding to `kDurationLabels`. */
     static constexpr double kDurationBeats[11] = {
         0.0625,          // 1/64
         0.125,           // 1/32
@@ -81,6 +107,7 @@ public:
         16.0             // 4 Bars
     };
 
+    /** Returns all scale display names for populating JUCE ComboBoxes / APVTS choices. */
     static juce::StringArray getScaleNames()
     {
         juce::StringArray names;
@@ -89,6 +116,7 @@ public:
         return names;
     }
 
+    /** Returns the 12 chromatic root note names ("C" through "B"). */
     static juce::StringArray getRootNames()
     {
         juce::StringArray names;
@@ -97,6 +125,7 @@ public:
         return names;
     }
 
+    /** Returns all 11 note duration choice labels for APVTS parameters. */
     static juce::StringArray getDurationLabels()
     {
         juce::StringArray names;
@@ -105,11 +134,13 @@ public:
         return names;
     }
 
+    /** Converts a duration APVTS choice index (0..10) into quarter-note beats. */
     static double durationIndexToBeats(int idx) noexcept
     {
         return kDurationBeats[juce::jlimit(0, 10, idx)];
     }
 
+    /** Returns the nearest human-readable division label for an arbitrary beat length. */
     static const char* formatDurationLabel(double beats) noexcept
     {
         if (beats <= 0.08)  return kDurationLabels[0];
@@ -125,6 +156,13 @@ public:
         return kDurationLabels[10];
     }
 
+    /**
+     * Maps a normalized physics value [0, 1] onto an explicit array of pitch intervals.
+     *
+     * Builds a stack-allocated candidate list spanning `octaveSpan` octaves above
+     * `baseOctave`, then subsamples evenly when `notePoolLimit` restricts the total
+     * number of distinct pitches available to the sequencer.
+     */
     static int quantizeWithIntervals(float normalized01,
                                      int rootSemitone,
                                      const int* intervals,
@@ -141,6 +179,7 @@ public:
         const int clampedBase = juce::jlimit(1, 6, baseOctave);
         const int clampedPool = juce::jlimit(1, 16, notePoolLimit);
 
+        // Build all valid MIDI notes within the requested octave window on the stack
         std::array<int, 64> candidates {};
         int count = 0;
 
@@ -157,6 +196,7 @@ public:
         if (count == 0)
             return 60;
 
+        // Pick from the active note pool, striding across the full octave span if restricted
         const int effectiveCount = std::min(count, clampedPool);
         const float clampedNorm = juce::jlimit(0.0f, 0.9999f, normalized01);
         const int poolIndex = static_cast<int>(std::floor(clampedNorm * static_cast<float>(effectiveCount)));
@@ -171,6 +211,7 @@ public:
         return candidates[static_cast<size_t>(mappedIndex)];
     }
 
+    /** Convenience overload that looks up a built-in ScaleType before quantizing. */
     static int quantizeNormalized(float normalized01,
                                   int rootSemitone,
                                   ScaleType scale,
@@ -185,6 +226,7 @@ public:
                                      baseOctave, octaveSpan, notePoolLimit);
     }
 
+    /** Formats a MIDI note number (0..127) into scientific pitch notation (e.g. 60 -> "C4"). */
     static juce::String midiToNoteName(int midiNote)
     {
         const int clamped = juce::jlimit(0, 127, midiNote);
@@ -193,7 +235,11 @@ public:
     }
 };
 
-/** Shared deterministic xorshift32 PRNG returning [0, 1). */
+/**
+ * Deterministic 32-bit xorshift PRNG returning a uniform float in [0, 1).
+ * Shared between physics engines and note-articulation lookahead so cloning
+ * PRNG state reproduces future steps deterministically without heap allocation.
+ */
 inline float xorshift32NextFloat(uint32_t& state) noexcept
 {
     uint32_t x = state;
@@ -204,24 +250,29 @@ inline float xorshift32NextFloat(uint32_t& state) noexcept
     return static_cast<float>(state & 0x00FFFFFFu) / 16777216.0f;
 }
 
-/** Shared effective gate computation used identically by audio engine and lookahead preview. */
+/**
+ * Computes effective gate percentage after accounting for monophonic non-overlap
+ * and glide legato extension (>100% forces portamento overlap on receiving synths).
+ */
 inline float computeEffectiveGatePct(float gatePercent, bool enableGlide, bool isMonophonic) noexcept
 {
     const float rawGate = enableGlide ? std::max(108.0f, gatePercent) : gatePercent;
     return (isMonophonic && !enableGlide) ? std::min(96.0f, rawGate) : rawGate;
 }
 
+/** Bundled per-note expression output returned by `computeNoteArticulation`. */
 struct NoteArticulationResult
 {
-    int velocity = 96;
-    int ratchets = 1;
-    bool glide = false;
-    float effectiveGatePct = 75.0f;
+    int velocity = 96;             ///< Final MIDI velocity (1..127)
+    int ratchets = 1;              ///< Number of rapid retrigger subdivisions (1..4)
+    bool glide = false;            ///< True when legato overlap / CC65 portamento triggers
+    float effectiveGatePct = 75.0f;///< Final gate percentage after glide & mono clamping
 };
 
 /**
- * Shared velocity, ratchet, glide, and gate computation so audio MIDI output
- * and GUI lookahead piano roll stay mathematically identical.
+ * Single source of truth for per-note velocity, ratchet count, glide flag, and
+ * gate calculation. Invoked by both the real-time MIDI processor and the
+ * lookahead piano-roll preview so what you see matches what plays.
  */
 template <typename RandFloatFn>
 inline NoteArticulationResult computeNoteArticulation(int baseVel,
@@ -241,22 +292,26 @@ inline NoteArticulationResult computeNoteArticulation(int baseVel,
     NoteArticulationResult res {};
     if (accentBinary)
     {
+        // Classic 2-level accent mode (loud accented hits vs. softer ghost notes)
         res.velocity = accentHint ? juce::jlimit(1, 127, baseVel + 28)
                                   : juce::jlimit(1, 127, static_cast<int>(baseVel * 0.68f));
     }
     else
     {
+        // Continuous velocity driven by base level, random humanization, and physics energy
         const float randSpread = (nextRand01() * 2.0f - 1.0f) * velVar * 48.0f;
         const float physBoost = velocityMod * 36.0f;
         res.velocity = juce::jlimit(14, 127, static_cast<int>(std::round(static_cast<float>(baseVel) + randSpread + physBoost)));
     }
 
+    // Apply ratchets via probability roll or engine-supplied collision hint
     res.ratchets = 1;
     if (ratchetMax > 1 && nextRand01() < ratchetProb)
         res.ratchets = ratchetMax;
     else if (ratchetHint > 1 && ratchetMax > 1)
         res.ratchets = std::min(ratchetMax, ratchetHint);
 
+    // Apply legato/portamento glide from engine hint or probability knob
     res.glide = glideHint || (glideAmt > 0.05f && nextRand01() < glideAmt);
     res.effectiveGatePct = computeEffectiveGatePct(gatePct, res.glide, isMonophonic);
     return res;

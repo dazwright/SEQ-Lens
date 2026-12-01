@@ -1,3 +1,11 @@
+/**
+ * @file AnalogLookAndFeel.h
+ * @brief Custom 1970s brushed-steel & walnut hardware LookAndFeel and right-drag
+ *        ranged rotary slider widget for SEQ Lens.
+ *
+ * MIT License — Copyright (c) 2026 Daz Corp
+ */
+
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -166,25 +174,36 @@ public:
 
     void drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) override;
 
+    /** Renders the horizontal brushed-aluminum stereo faceplate with top/bottom bevels. */
     static void drawBrushedSteelFaceplate(juce::Graphics& g, juce::Rectangle<int> bounds);
+
+    /** Renders a recessed brushed-steel hardware sub-panel with engraved title and divider. */
     static void drawRecessedSectionPanel(juce::Graphics& g,
                                          juce::Rectangle<float> bounds,
                                          const juce::String& title,
                                          const juce::String& subtitle = {},
                                          float headerHeight = 28.0f);
+
+    /** Renders one of the 4 Ricochet Chamber perimeter wall sub-cards. */
     static void drawWallSubCard(juce::Graphics& g,
                                 juce::Rectangle<float> bounds,
                                 const juce::String& wallTitle,
                                 bool isAmberAccent,
                                 bool enabled);
+
+    /** Renders a dark wood-grained walnut end-cheek along the left or right chassis edge. */
     static void drawWalnutSideCheek(juce::Graphics& g, juce::Rectangle<int> bounds, bool isLeft);
+
+    /** Renders a machined slotted chassis mounting screw. */
     static void drawChassisScrew(juce::Graphics& g, float cx, float cy, float radius);
 
+    /** Constructs a JUCE 8 monospaced font using explicit FontOptions. */
     static juce::Font makeMonoFont(float height, int styleFlags = juce::Font::plain)
     {
         return juce::Font(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), height, styleFlags));
     }
 
+    /** Constructs a JUCE 8 sans-serif font using explicit FontOptions. */
     static juce::Font makeSansFont(float height, int styleFlags = juce::Font::plain)
     {
         return juce::Font(juce::FontOptions(juce::Font::getDefaultSansSerifFontName(), height, styleFlags));

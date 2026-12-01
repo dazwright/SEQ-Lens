@@ -1,3 +1,8 @@
+/**
+ * Global design tokens and tactile 1970s hi-fi hardware surface shaders
+ * (brushed aluminum steel, oiled walnut cheeks, conical knob caps, smoked-glass CRT,
+ * backlit amber VU windows, and machined corner chassis screws) for SEQ Lens.
+ */
 @import "tailwindcss";
 
 @layer base {
@@ -16,10 +21,12 @@
   }
 }
 
+/* Condensed faceplate engraving font */
 .font-display {
   font-family: var(--font-display);
 }
 
+/* Monospace telemetry font with fixed-width tabular digits */
 .font-mono-tech {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -50,6 +57,7 @@
     0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
+/* Recessed sub-panel bay inside the main brushed faceplate */
 .brushed-steel-recessed {
   background-color: #c2c6cc;
   background-image:

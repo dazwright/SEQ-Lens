@@ -1,7 +1,13 @@
+/**
+ * Warm backlit 1970s analog needle panel meter used to display real-time
+ * MIDI Velocity (0–127) and MIDI Pitch (C1–C7) telemetry beside the CRT bays.
+ */
 import React from 'react';
 
+/** Calibration mark along the meter scale arc. */
 export interface MeterTick {
-  position: number; // 0..1 along arc
+  /** Normalized position along the meter sweep (0..1). */
+  position: number;
   label?: string;
   major?: boolean;
   accentZone?: boolean;
@@ -9,10 +15,12 @@ export interface MeterTick {
 
 interface VuMeterProps {
   label: string;
-  level: number; // 0..1 normalized needle position
+  /** Normalized needle deflection in [0, 1]. */
+  level: number;
   readout?: string;
   ticks: MeterTick[];
-  accentStart?: number; // 0..1 optional crimson/overload arc start
+  /** Optional normalized start point (0..1) for the crimson high-velocity accent arc. */
+  accentStart?: number;
 }
 
 const CX = 80;
@@ -22,6 +30,7 @@ const INNER_ARC_R = 48;
 const START_ANGLE = -50; // degrees from 12 o'clock (negative = left)
 const END_ANGLE = 50;    // degrees from 12 o'clock (positive = right)
 
+/** Converts a clockwise angle measured from 12 o'clock into SVG Cartesian coordinates. */
 function polarToCartesian(cx: number, cy: number, radius: number, angleFromTopDeg: number) {
   const rad = ((angleFromTopDeg - 90) * Math.PI) / 180;
   return {
@@ -30,6 +39,7 @@ function polarToCartesian(cx: number, cy: number, radius: number, angleFromTopDe
   };
 }
 
+/** Generates an SVG arc path string between `startDeg` and `endDeg` around `(cx, cy)`. */
 function describeArc(cx: number, cy: number, radius: number, startDeg: number, endDeg: number): string {
   const start = polarToCartesian(cx, cy, radius, startDeg);
   const end = polarToCartesian(cx, cy, radius, endDeg);
@@ -37,6 +47,7 @@ function describeArc(cx: number, cy: number, radius: number, startDeg: number, e
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
+/** Renders a backlit SVG analog needle meter with calibrated radial scale ticks and digital legend. */
 export const VuMeter: React.FC<VuMeterProps> = ({
   label,
   level,

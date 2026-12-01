@@ -1,11 +1,21 @@
+# ==============================================================================
+# SEQ Lens — CMake Build Configuration (MIT Open Source, Copyright (c) 2026 Daz Corp)
+#
+# Builds the SEQ Lens MIDI FX plugin using JUCE 8 (fetched automatically via
+# CMake FetchContent) in AU, VST3, and Standalone formats on macOS, and VST3 +
+# Standalone on Windows / Linux.
+# ==============================================================================
+
 cmake_minimum_required(VERSION 3.22)
 
 project(SEQLens VERSION 1.0.0 LANGUAGES C CXX)
 
+# Enforce C++17 across all compilers without vendor-specific extensions
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Platform-specific plugin formats (Audio Unit is macOS-only)
 if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version")
     set(SEQLENS_FORMATS AU VST3 Standalone)
@@ -13,6 +23,7 @@ else()
     set(SEQLENS_FORMATS VST3 Standalone)
 endif()
 
+# Fetch pinned JUCE 8.0.4 release directly during configure so no local SDK install is required
 include(FetchContent)
 
 FetchContent_Declare(
@@ -23,6 +34,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# Register the MIDI Effect plugin target and its host metadata
 juce_add_plugin(SEQLens
     COMPANY_NAME "Daz Corp"
     COMPANY_WEBSITE "https://dazcorp.audio"
@@ -42,6 +54,7 @@ juce_add_plugin(SEQLens
     VST3_CATEGORIES "Fx" "Tools" "Generator"
 )
 
+# All plugin headers and translation units
 target_sources(SEQLens
     PRIVATE
         Source/ScaleQuantizer.h
@@ -59,6 +72,7 @@ target_sources(SEQLens
         Source/PluginEditor.cpp
 )
 
+# Disable unused JUCE modules (web browser / curl) and define host-visible metadata strings
 target_compile_definitions(SEQLens
     PUBLIC
         JUCE_WEB_BROWSER=0
@@ -70,6 +84,7 @@ target_compile_definitions(SEQLens
         JucePlugin_Manufacturer="Daz Corp"
 )
 
+# Link core JUCE audio/GUI utilities and recommended compiler warning/LTO flags
 target_link_libraries(SEQLens
     PRIVATE
         juce::juce_audio_utils

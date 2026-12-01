@@ -1,3 +1,7 @@
+/**
+ * Tactile 1970s brushed-chrome slide toggle switch with accessible ARIA switch role
+ * and integrated context-aware hardware tooltip.
+ */
 import React from 'react';
 import { ControlTooltip, TooltipSpec } from './ControlTooltip';
 
@@ -10,6 +14,7 @@ interface ToggleSwitchProps {
   tooltip?: TooltipSpec;
 }
 
+/** Renders a two-position metal toggle switch with status legend (e.g., SYNC/FREE or BINARY/HUMAN). */
 export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   label,
   checked,
