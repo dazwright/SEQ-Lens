@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  macOS Universal Installer Distribution Definition for SEQ Lens (Daz Corp)
+  Used by `productbuild` in GitHub Actions to assemble SEQ-Lens-DazCorp-macOS-Universal.pkg
+  with custom Daz Corp branding in both Light Mode and Dark Mode.
+-->
+<installer-gui-script minSpecVersion="2">
+    <title>SEQ Lens by Daz Corp</title>
+    <organization>com.dazcorp</organization>
+    <domains enable_localSystem="true"/>
+    <options customize="always" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+
+    <!-- Daz Corp branded sidebar artwork rendered in macOS Installer.app (Light & Dark Mode) -->
+    <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="none"/>
+
+    <!-- Branded welcome page with Daz Corp logo and MIT open-source license -->
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="LICENSE" mime-type="text/plain"/>
+
+    <choices-outline>
+        <line choice="choice_au"/>
+        <line choice="choice_vst3"/>
+        <line choice="choice_standalone"/>
+    </choices-outline>
+
+    <choice id="choice_au"
+            title="Audio Unit (AU MIDI FX)"
+            description="Installs SEQ Lens.component to /Library/Audio/Plug-Ins/Components for Logic Pro and AU hosts.">
+        <pkg-ref id="com.dazcorp.seqlens.au.pkg"/>
+    </choice>
+
+    <choice id="choice_vst3"
+            title="VST3 Plugin"
+            description="Installs SEQ Lens.vst3 to /Library/Audio/Plug-Ins/VST3 for Ableton Live, Cubase, Reaper, and VST3 hosts.">
+        <pkg-ref id="com.dazcorp.seqlens.vst3.pkg"/>
+    </choice>
+
+    <choice id="choice_standalone"
+            title="Standalone Application"
+            description="Installs SEQ Lens.app to /Applications for standalone physics sequencing without a DAW.">
+        <pkg-ref id="com.dazcorp.seqlens.standalone.pkg"/>
+    </choice>
+
+    <pkg-ref id="com.dazcorp.seqlens.au.pkg" version="__VERSION__" onConclusion="none">SEQLens-AU.pkg</pkg-ref>
+    <pkg-ref id="com.dazcorp.seqlens.vst3.pkg" version="__VERSION__" onConclusion="none">SEQLens-VST3.pkg</pkg-ref>
+    <pkg-ref id="com.dazcorp.seqlens.standalone.pkg" version="__VERSION__" onConclusion="none">SEQLens-Standalone.pkg</pkg-ref>
+</installer-gui-script>

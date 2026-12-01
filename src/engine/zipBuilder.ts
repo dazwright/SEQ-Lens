@@ -7,8 +7,8 @@
 export interface ZipEntryInput {
   /** Forward-slash relative path inside the archive (e.g. "juce/Source/PluginProcessor.cpp"). */
   path: string;
-  /** UTF-8 text contents of the file. */
-  content: string;
+  /** UTF-8 text contents or raw binary payload (e.g. PNG/BMP/ICO installer assets). */
+  content: string | Uint8Array;
 }
 
 /** Precomputed IEEE 802.3 CRC-32 lookup table for ZIP entry integrity checksums. */
@@ -34,8 +34,8 @@ function crc32(bytes: Uint8Array): number {
 }
 
 /**
- * Serializes an array of UTF-8 text files into a standard uncompressed (store-mode)
- * `.zip` `Blob` complete with local headers, central directory, and EOCD record.
+ * Serializes an array of UTF-8 text and binary files into a standard uncompressed
+ * (store-mode) `.zip` `Blob` complete with local headers, central directory, and EOCD record.
  */
 export function createZipBlob(entries: ZipEntryInput[]): Blob {
   const encoder = new TextEncoder();
@@ -45,7 +45,8 @@ export function createZipBlob(entries: ZipEntryInput[]): Blob {
 
   for (const entry of entries) {
     const nameBytes = encoder.encode(entry.path);
-    const dataBytes = encoder.encode(entry.content);
+    const dataBytes =
+      typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content;
     const crc = crc32(dataBytes);
 
     // Local file header (30 bytes + UTF-8 filename)

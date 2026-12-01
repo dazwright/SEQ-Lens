@@ -34,6 +34,15 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# Attach the Daz Corp logo as the Standalone app icon when installer assets are present
+set(SEQLENS_ICON_ARGS)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../installer/assets/daz-corp-logo.png")
+    set(SEQLENS_ICON_ARGS
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/../installer/assets/daz-corp-logo.png"
+        ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/../installer/assets/daz-corp-logo.png"
+    )
+endif()
+
 # Register the MIDI Effect plugin target and its host metadata
 juce_add_plugin(SEQLens
     COMPANY_NAME "Daz Corp"
@@ -52,6 +61,7 @@ juce_add_plugin(SEQLens
     PRODUCT_NAME "SEQ Lens"
     AU_MAIN_TYPE kAudioUnitType_MIDIProcessor
     VST3_CATEGORIES "Fx" "Tools" "Generator"
+    ${SEQLENS_ICON_ARGS}
 )
 
 # All plugin headers and translation units
