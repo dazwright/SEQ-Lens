@@ -140,6 +140,16 @@ public:
     /** Returns the number of note events stored in the frozen phrase. */
     size_t getFrozenEventCount() const noexcept { return frozenCount; }
 
+    /** Returns the number of active note events currently recorded in the rolling capture history. */
+    size_t getRecordedHistoryCount() const noexcept
+    {
+        size_t count = 0;
+        for (const auto& ev : history)
+            if (ev.active)
+                ++count;
+        return count;
+    }
+
     /** Returns the frozen loop length in quarter-note beats. */
     double getLoopLengthBeats() const noexcept { return loopLengthBeats; }
 

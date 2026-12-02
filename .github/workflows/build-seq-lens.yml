@@ -29,6 +29,21 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Node.js (for offline React/Tailwind WebView bundle)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Offline Embedded React/Tailwind Plugin UI
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npx vite build --config vite.plugin.config.ts
+          ls -lh juce/WebUI
+
       - name: Compute Incrementing Bundle Version (1.1.x)
         run: |
           # Keep AU patch byte strictly in 1..251 so macOS AudioComponentRegistrar
@@ -299,6 +314,40 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Node.js (for offline React/Tailwind WebView bundle)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Offline Embedded React/Tailwind Plugin UI
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci
+          } else {
+            npm install --no-audit --no-fund
+          }
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+          npx vite build --config vite.plugin.config.ts
+          if ($LASTEXITCODE -ne 0) { throw "vite plugin build failed with exit code $LASTEXITCODE" }
+          Get-ChildItem juce/WebUI
+
+      - name: Install Microsoft.Web.WebView2 NuGet Package
+        shell: pwsh
+        run: |
+          $nugetDir = "${{ github.workspace }}/_deps/Nuget"
+          New-Item -ItemType Directory -Force -Path $nugetDir | Out-Null
+          $nugetCmd = Get-Command nuget.exe -ErrorAction SilentlyContinue
+          if ($nugetCmd) {
+            & $nugetCmd.Source install Microsoft.Web.WebView2 -OutputDirectory $nugetDir -NonInteractive
+            if ($LASTEXITCODE -ne 0) { throw "nuget install Microsoft.Web.WebView2 failed with exit code $LASTEXITCODE" }
+          } else {
+            $nupkg = "$env:RUNNER_TEMP/Microsoft.Web.WebView2.nupkg.zip"
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2" -OutFile $nupkg
+            Expand-Archive -Path $nupkg -DestinationPath "$nugetDir/Microsoft.Web.WebView2.1.0.2903.40" -Force
+          }
+          Get-ChildItem -Path $nugetDir -Depth 2
+
       - name: Compute Incrementing Bundle Version (1.1.x)
         shell: pwsh
         run: |
@@ -309,8 +358,11 @@ jobs:
           Write-Host "Building SEQ Lens version $ver"
 
       - name: Configure CMake (Windows x64 MSVC)
+        shell: pwsh
         run: |
-          cmake -S juce -B build-win -A x64 -DSEQLENS_PATCH_VERSION="${{ env.BUILD_PATCH }}"
+          $nugetDir = "${{ github.workspace }}/_deps/Nuget"
+          cmake -S juce -B build-win -A x64 "-DSEQLENS_PATCH_VERSION=$env:BUILD_PATCH" "-DJUCE_WEBVIEW2_PACKAGE_LOCATION=$nugetDir"
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
       - name: Build VST3 and Standalone
         run: |

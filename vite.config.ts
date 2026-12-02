@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    define: {
+      __JUCE_PLUGIN_BUILD__: JSON.stringify(false),
+    },
     plugins: [
       react(),
       tailwindcss(),

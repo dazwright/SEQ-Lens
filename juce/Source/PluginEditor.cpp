@@ -1,917 +1,727 @@
 /**
  * @file PluginEditor.cpp
- * @brief Implementation of the SEQ Lens brushed-steel stereo faceplate editor,
- *        context-aware tooltips, dynamic control dimming, and responsive layout.
+ * @brief Implementation of the JUCE 8 WebBrowserComponent editor for SEQ Lens.
+ *
+ * Serves the compiled offline React/Tailwind bundle (`WebUIData.h`) directly
+ * from plugin binary data via `ResourceProvider`, configures Windows WebView2
+ * with an explicit writable temp `UserDataFolder`, and bridges APVTS
+ * parameters, right-drag ranges, Ricochet wall masks, Chord Track edits, and
+ * 30 Hz physics/MIDI/lookahead telemetry between C++ and JavaScript.
  *
  * MIT License — Copyright (c) 2026 Daz Corp
  */
 
 #include "PluginEditor.h"
-#include "ScaleQuantizer.h"
+#include "WebUIData.h"
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace dazcorp {
 
-/** Constructs all faceplate widgets, APVTS attachments, and context tooltips. */
+namespace {
+
+/** Complete list of APVTS parameter IDs mirrored to the embedded React UI. */
+static constexpr const char* kAllParamIds[] = {
+    "sequencerEngine",
+    "syncToDaw",
+    "tempoBpm",
+    "speedMult",
+    "durationDiv",
+    "noteCount",
+    "rootNote",
+    "scaleType",
+    "baseOctave",
+    "octaveRange",
+    "physicsGravity",
+    "physicsFriction",
+    "physicsChaos",
+    "gateLengthPct",
+    "velocityBase",
+    "velocityVariety",
+    "accentMode",
+    "ratchetCount",
+    "ratchetProb",
+    "glideAmount",
+    "mutationRate",
+    "loopFreeze",
+    "loopBars",
+    "logicMode",
+    "gateType",
+    "voicingMode",
+    "wallTopOn",
+    "wallTopOct",
+    "wallTopOrder",
+    "wallRightOn",
+    "wallRightOct",
+    "wallRightOrder",
+    "wallBottomOn",
+    "wallBottomOct",
+    "wallBottomOrder",
+    "wallLeftOn",
+    "wallLeftOct",
+    "wallLeftOrder",
+    "chordFollowOn",
+    "chordGridBars",
+    "chordMatchMode",
+    "showTooltips"
+};
+
+/** Parameter IDs ordered 1:1 with `RangeParamSlot` for accurate skewed denormalization. */
+static constexpr const char* kRangeParamIds[static_cast<size_t>(RangeParamSlot::Count)] = {
+    "tempoBpm",
+    "speedMult",
+    "noteCount",
+    "baseOctave",
+    "octaveRange",
+    "physicsGravity",
+    "physicsFriction",
+    "physicsChaos",
+    "gateLengthPct",
+    "velocityBase",
+    "velocityVariety",
+    "ratchetProb",
+    "glideAmount"
+};
+
+/** Copies a `juce_add_binary_data` buffer into a `WebBrowserComponent::Resource`. */
+juce::WebBrowserComponent::Resource makeBinaryResource(const char* data, int sizeBytes, const char* mimeType)
+{
+    std::vector<std::byte> bytes(static_cast<size_t>(std::max(0, sizeBytes)));
+    if (sizeBytes > 0 && data != nullptr)
+        std::memcpy(bytes.data(), data, static_cast<size_t>(sizeBytes));
+    return { std::move(bytes), std::string(mimeType) };
+}
+
+/**
+ * In-memory offline `ResourceProvider` serving the embedded React/Tailwind bundle.
+ * Normalizes query strings, fragments, and root `/` requests so WKWebView (macOS AU)
+ * and WebView2 (Windows VST3/Standalone) never touch disk or external URLs.
+ */
+std::optional<juce::WebBrowserComponent::Resource> serveEmbeddedResource(const juce::String& urlPath)
+{
+    juce::String path = urlPath.upToFirstOccurrenceOf("?", false, false)
+                               .upToFirstOccurrenceOf("#", false, false);
+
+    if (path.isEmpty() || path == "/" || path == "/index.html" || path == "index.html")
+        return makeBinaryResource(WebUIData::index_html, WebUIData::index_htmlSize, "text/html; charset=utf-8");
+
+    if (path == "/app.js" || path == "app.js" || path.endsWithIgnoreCase("/app.js"))
+        return makeBinaryResource(WebUIData::app_js, WebUIData::app_jsSize, "application/javascript; charset=utf-8");
+
+    if (path == "/app.css" || path == "app.css" || path.endsWithIgnoreCase("/app.css"))
+        return makeBinaryResource(WebUIData::app_css, WebUIData::app_cssSize, "text/css; charset=utf-8");
+
+    return std::nullopt;
+}
+
+/** Helper to read a raw APVTS parameter value safely with a fallback. */
+float readRawParam(juce::AudioProcessorValueTreeState& apvts, const char* id, float fallback = 0.0f) noexcept
+{
+    if (auto* v = apvts.getRawParameterValue(id))
+        return v->load(std::memory_order_relaxed);
+    return fallback;
+}
+
+/** Converts a fixed `std::array<float, N>` into a `juce::Array<juce::var>`. */
+template <size_t N>
+juce::Array<juce::var> floatArrayToVar(const std::array<float, N>& src)
+{
+    juce::Array<juce::var> arr;
+    arr.ensureStorageAllocated(static_cast<int>(N));
+    for (float v : src)
+        arr.add(static_cast<double>(v));
+    return arr;
+}
+
+} // namespace
+
 SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& p)
     : AudioProcessorEditor(&p),
-      processorRef(p),
-      lensComponent(p.getEngineBank(),
-                    p.getMidiVisualFifo(),
-                    p.getLookaheadStateBuffer(),
-                    p.getChordTrackBuffer(),
-                    p.getVuLevelAtomic(),
-                    p.getLoopFrozenAtomic(),
-                    [&p](float nx, float ny) { p.getEngineBank().queueImpulse(nx, ny); }),
-      chordTrackComponent(p.getChordTrackBuffer(), p.apvts, p.getBeatPositionAtomic())
+      processorRef(p)
 {
+    lookaheadEngine.setVisualPublishingEnabled(false);
     processorRef.setEditorOpen(true);
-    // Register AnalogLookAndFeel as both the global default (safe via SharedResourcePointer) and editor LookAndFeel
-    juce::LookAndFeel::setDefaultLookAndFeel(&sharedLnf.get());
-    setLookAndFeel(&sharedLnf.get());
-    lensComponent.setLookAndFeel(&sharedLnf.get());
-    chordTrackComponent.setLookAndFeel(&sharedLnf.get());
-    addAndMakeVisible(lensComponent);
+    lastSyncedHostRevision = processorRef.getHostStateRevision();
 
-    // Top Header Controls
-    tooltipsToggle.getProperties().set("checkboxStyle", true);
-    addAndMakeVisible(tooltipsToggle);
-    tooltipsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        p.apvts, "showTooltips", tooltipsToggle);
-    tooltipsToggle.onClick = [this] { syncTooltipWindowState(); };
+    registerParamListeners(true);
 
-    setupCombo(engineCombo,   "sequencerEngine", "SEQUENCER", SequencerEngineBank::getEngineNames());
-    engineCombo.label.setJustificationType(juce::Justification::centredRight);
-
-    clearRangesButton.getProperties().set("amberButton", true);
-    clearRangesButton.onClick = [this] { clearAllParameterRanges(); };
-    addChildComponent(clearRangesButton);
-
-    // Inline Scale, Root, Duration & Chord Follow controls (placed inside Section 1 header bar)
-    setupCombo(durationCombo, "durationDiv", "Duration", ScaleQuantizer::getDurationLabels());
-    setupCombo(rootCombo,     "rootNote",    "Root",     ScaleQuantizer::getRootNames());
-    setupCombo(scaleCombo,    "scaleType",   "Scale",    ScaleQuantizer::getScaleNames());
-    durationCombo.label.setJustificationType(juce::Justification::centredRight);
-    rootCombo.label.setJustificationType(juce::Justification::centredRight);
-    scaleCombo.label.setJustificationType(juce::Justification::centredRight);
-
-    chordFollowButton.setClickingTogglesState(true);
-    chordFollowButton.getProperties().set("darkActiveStyle", true);
-    addAndMakeVisible(chordFollowButton);
-    chordFollowAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        p.apvts, "chordFollowOn", chordFollowButton);
-
-    // Hidden by default until Follow Chords is selected
-    addChildComponent(chordTrackComponent);
-
-    // Section 1: Clock, Pitch & Physics Controls
-    syncDawToggle.getProperties().set("stackedSwitch", true);
-    syncDawToggle.getProperties().set("onText", "SYNC");
-    syncDawToggle.getProperties().set("offText", "FREE");
-    addAndMakeVisible(syncDawToggle);
-    syncDawAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "syncToDaw", syncDawToggle);
-
-    setupKnob(bpmKnob,       "tempoBpm",        "TEMPO",     " bpm", static_cast<int>(RangeParamSlot::TempoBpm));
-    setupKnob(speedKnob,     "speedMult",       "SPEED",     "x",    static_cast<int>(RangeParamSlot::SpeedMult));
-    setupKnob(noteCountKnob, "noteCount",       "NOTES",     {},     static_cast<int>(RangeParamSlot::NoteCount));
-    setupKnob(baseOctKnob,   "baseOctave",      "BASE OCT",  {},     static_cast<int>(RangeParamSlot::BaseOctave));
-    setupKnob(octRangeKnob,  "octaveRange",     "OCT RANGE", {},     static_cast<int>(RangeParamSlot::OctaveRange));
-    setupKnob(gravityKnob,   "physicsGravity",  "GRAVITY",   {},     static_cast<int>(RangeParamSlot::Gravity));
-    setupKnob(frictionKnob,  "physicsFriction", "DAMPING",   {},     static_cast<int>(RangeParamSlot::Friction));
-    setupKnob(chaosKnob,     "physicsChaos",    "CHAOS",     {},     static_cast<int>(RangeParamSlot::Chaos));
-
-    // Section 2 (Bottom-Left): Articulation & Expression
-    setupKnob(gateKnob,        "gateLengthPct",   "GATE LEN",    "%", static_cast<int>(RangeParamSlot::GateLengthPct));
-    setupKnob(velKnob,         "velocityBase",    "VELOCITY",    {},  static_cast<int>(RangeParamSlot::VelocityBase));
-    setupKnob(velVarKnob,      "velocityVariety", "VEL VARIETY", {},  static_cast<int>(RangeParamSlot::VelocityVariety));
-    setupKnob(ratchetProbKnob, "ratchetProb",     "RATCH PROB",  {},  static_cast<int>(RangeParamSlot::RatchetProb));
-    setupKnob(glideKnob,       "glideAmount",     "GLIDE",       {},  static_cast<int>(RangeParamSlot::GlideAmount));
-    setupCombo(ratchetCombo,   "ratchetCount",    "RATCHETS",    { "1x (Off)", "2x", "3x", "4x" });
-    ratchetCombo.label.setJustificationType(juce::Justification::centredRight);
-
-    accentToggle.getProperties().set("onText", "BINARY");
-    accentToggle.getProperties().set("offText", "HUMAN");
-    addAndMakeVisible(accentToggle);
-    accentAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "accentMode", accentToggle);
-
-    // Section 3 (Bottom-Right): Evolution, Loop Capture, Boolean Logic & Voicing
-    setupKnob(mutationKnob,    "mutationRate", "MUTATION");
-    setupCombo(loopBarsCombo,  "loopBars",     "LOOPER WINDOW", { "1 Bar", "2 Bars", "4 Bars", "8 Bars" });
-    setupCombo(logicModeCombo, "logicMode",    "LOGIC",         { "Off", "AND", "OR", "XOR" });
-    setupCombo(gateTypeCombo,  "gateType",     "GATE TYPE",     { "Single", "Multiple", "Hold" });
-    setupCombo(voicingCombo,   "voicingMode",  "VOICING",       { "Polyphonic", "Monophonic" });
-
-    loopFreezeToggle.getProperties().set("stackedSwitch", true);
-    loopFreezeToggle.getProperties().set("onText", "LOCKED");
-    loopFreezeToggle.getProperties().set("offText", "LIVE");
-    addAndMakeVisible(loopFreezeToggle);
-    loopFreezeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, "loopFreeze", loopFreezeToggle);
-
-    addAndMakeVisible(clearLoopButton);
-    clearLoopButton.onClick = [this] { processorRef.triggerClearLoopCapture(); };
-
-    // Ricochet Chamber 4-Wall Independent Keyboards (displayed in Top, Bottom, Left, Right card order)
-    setupWallGroup(wallGroups[0], 0, "TOP WALL",    true,  "wallTopOn",    "wallTopOct",    "wallTopOrder");
-    setupWallGroup(wallGroups[1], 2, "BOTTOM WALL", true,  "wallBottomOn", "wallBottomOct", "wallBottomOrder");
-    setupWallGroup(wallGroups[2], 3, "LEFT WALL",   false, "wallLeftOn",   "wallLeftOct",   "wallLeftOrder");
-    setupWallGroup(wallGroups[3], 1, "RIGHT WALL",  false, "wallRightOn",  "wallRightOct",  "wallRightOrder");
-
-    // Wire dynamic state updates
-    engineCombo.box.onChange = [this] {
-        updateControlAvailability();
-        updateContextTooltips();
-        resized();
-        repaint();
-    };
-    syncDawToggle.onClick       = [this] { updateControlAvailability(); updateContextTooltips(); };
-    chordFollowButton.onClick   = [this] {
-        updateControlAvailability();
-        updateContextTooltips();
-        resized();
-        repaint();
-    };
-    accentToggle.onClick        = [this] { updateContextTooltips(); };
-    loopFreezeToggle.onClick    = [this] { updateContextTooltips(); };
-    ratchetCombo.box.onChange   = [this] { updateContextTooltips(); };
-    logicModeCombo.box.onChange = [this] { updateContextTooltips(); };
-    gateTypeCombo.box.onChange  = [this] { updateContextTooltips(); };
-    voicingCombo.box.onChange   = [this] { updateContextTooltips(); };
-
-    // Propagate custom AnalogLookAndFeel to every child, slider value box, and combo label
-    sendLookAndFeelChange();
-
-    updateControlAvailability();
-    updateWallControlStates();
-    updateRangeSummaryButton();
-    updateContextTooltips();
-    syncTooltipWindowState();
+    webView = std::make_unique<juce::WebBrowserComponent>(makeWebViewOptions());
+    addAndMakeVisible(*webView);
+    webView->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 
     setResizable(true, true);
-    setResizeLimits(980, 660, 1560, 1040);
-    setSize(1160, 740);
+    setResizeLimits(980, 680, 1600, 1180);
+    setSize(1280, 820);
+
+    startTimerHz(30);
 }
 
 SEQLensAudioProcessorEditor::~SEQLensAudioProcessorEditor()
 {
+    stopTimer();
+    registerParamListeners(false);
     processorRef.setEditorOpen(false);
-    if (tooltipWindow != nullptr)
-    {
-        tooltipWindow->setLookAndFeel(nullptr);
-        tooltipWindow.reset();
-    }
-    lensComponent.setLookAndFeel(nullptr);
-    chordTrackComponent.setLookAndFeel(nullptr);
-    setLookAndFeel(nullptr);
+    webView.reset();
 }
 
-/** Creates or destroys the editor TooltipWindow to match the Tooltips checkbox state. */
-void SEQLensAudioProcessorEditor::syncTooltipWindowState()
+juce::WebBrowserComponent::Options SEQLensAudioProcessorEditor::makeWebViewOptions()
 {
-    const bool enabled = tooltipsToggle.getToggleState();
-    if (enabled && tooltipWindow == nullptr)
-    {
-        tooltipWindow = std::make_unique<juce::TooltipWindow>(this, 420);
-        tooltipWindow->setLookAndFeel(&sharedLnf.get());
-    }
-    else if (!enabled && tooltipWindow != nullptr)
-    {
-        tooltipWindow->setLookAndFeel(nullptr);
-        tooltipWindow.reset();
-    }
+    auto options = juce::WebBrowserComponent::Options{}
+        .withNativeIntegrationEnabled()
+        .withKeepPageLoadedWhenBrowserIsHidden()
+        .withResourceProvider([](const juce::String& url) { return serveEmbeddedResource(url); })
+        .withEventListener(juce::Identifier("uiReady"), [this](const juce::var&) {
+            uiReadyReceived = true;
+            hostStateDirty.store(false, std::memory_order_relaxed);
+            lastSyncedHostRevision = processorRef.getHostStateRevision();
+            pushFullStateToWebView();
+        })
+        .withEventListener(juce::Identifier("setParam"), [this](const juce::var& payload) {
+            handleSetParamFromWeb(payload);
+        })
+        .withEventListener(juce::Identifier("setParamRange"), [this](const juce::var& payload) {
+            handleSetParamRangeFromWeb(payload);
+        })
+        .withEventListener(juce::Identifier("clearAllRanges"), [this](const juce::var&) {
+            handleClearAllRangesFromWeb();
+        })
+        .withEventListener(juce::Identifier("setWallKeyMask"), [this](const juce::var& payload) {
+            handleSetWallKeyMaskFromWeb(payload);
+        })
+        .withEventListener(juce::Identifier("setChords"), [this](const juce::var& payload) {
+            handleSetChordsFromWeb(payload);
+        })
+        .withEventListener(juce::Identifier("injectImpulse"), [this](const juce::var& payload) {
+            handleInjectImpulseFromWeb(payload);
+        })
+        .withEventListener(juce::Identifier("clearLoop"), [this](const juce::var&) {
+            processorRef.triggerClearLoopCapture();
+        });
+
+#if JUCE_WINDOWS
+    // Explicit writable UserDataFolder in temp storage so DAW sandboxes & Program Files installs
+    // never fail WebView2 initialization with E_ACCESSDENIED.
+    const auto webViewDataDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getChildFile("DazCorp_SEQLens_WebView2");
+    webViewDataDir.createDirectory();
+
+    options = options
+        .withBackend(juce::WebBrowserComponent::Options::Backend::webview2)
+        .withWinWebView2Options(
+            juce::WebBrowserComponent::Options::WinWebView2{}
+                .withUserDataFolder(webViewDataDir)
+                .withStatusBarDisabled());
+#endif
+
+    return options;
 }
 
-void SEQLensAudioProcessorEditor::setupKnob(LabeledKnob& target,
-                                            const juce::String& paramId,
-                                            const juce::String& title,
-                                            const juce::String& suffix,
-                                            int rangeSlotIndex)
+void SEQLensAudioProcessorEditor::registerParamListeners(bool shouldAttach)
 {
-    addAndMakeVisible(target.slider);
-    target.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    target.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f,
-                                      juce::MathConstants<float>::pi * 2.75f,
-                                      true);
-    target.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 17);
-    if (suffix.isNotEmpty())
-        target.slider.setTextValueSuffix(suffix);
-
-    if (rangeSlotIndex >= 0)
+    for (const char* id : kAllParamIds)
     {
-        const auto slot = static_cast<RangeParamSlot>(rangeSlotIndex);
-        target.slider.setRangeSupportEnabled(true);
-        target.slider.setRangeEndNormalized(processorRef.getParamRangeEndNormalized(slot),
-                                            processorRef.isParamRangeActive(slot));
-        target.slider.onRangeChanged = [this, slot](bool active, float endNorm) {
-            processorRef.setParamRange(slot, active, endNorm);
-            updateRangeSummaryButton();
-        };
-    }
-
-    target.label.setText(title, juce::dontSendNotification);
-    target.label.setJustificationType(juce::Justification::centred);
-    target.label.setFont(AnalogLookAndFeel::makeSansFont(10.0f, juce::Font::bold));
-    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff282b30));
-    addAndMakeVisible(target.label);
-
-    target.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
-        processorRef.apvts, paramId, target.slider);
-
-    if (auto* rangedParam = processorRef.apvts.getParameter(paramId))
-    {
-        const double defaultDenorm = static_cast<double>(rangedParam->convertFrom0to1(rangedParam->getDefaultValue()));
-        target.slider.setDoubleClickReturnValue(true, defaultDenorm);
+        if (shouldAttach)
+            processorRef.apvts.addParameterListener(id, this);
+        else
+            processorRef.apvts.removeParameterListener(id, this);
     }
 }
 
-void SEQLensAudioProcessorEditor::setupCombo(LabeledCombo& target,
-                                             const juce::String& paramId,
-                                             const juce::String& title,
-                                             const juce::StringArray& items)
+void SEQLensAudioProcessorEditor::parameterChanged(const juce::String&, float)
 {
-    target.box.addItemList(items, 1);
-    addAndMakeVisible(target.box);
-
-    target.label.setText(title, juce::dontSendNotification);
-    target.label.setJustificationType(juce::Justification::centredLeft);
-    target.label.setFont(AnalogLookAndFeel::makeSansFont(10.0f, juce::Font::bold));
-    target.label.setColour(juce::Label::textColourId, juce::Colour(0xff2c3035));
-    addAndMakeVisible(target.label);
-
-    target.attachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-        processorRef.apvts, paramId, target.box);
-}
-
-void SEQLensAudioProcessorEditor::setupWallGroup(WallControlGroup& group,
-                                                 int engineWallIdx,
-                                                 const juce::String& title,
-                                                 bool amberAccent,
-                                                 const juce::String& onParamId,
-                                                 const juce::String& octParamId,
-                                                 const juce::String& orderParamId)
-{
-    group.engineWallIndex = engineWallIdx;
-    group.title = title;
-    group.isAmberAccent = amberAccent;
-
-    group.enableButton.setClickingTogglesState(true);
-    group.enableButton.getProperties().set("darkActiveStyle", true);
-    group.enableButton.onClick = [this] { updateWallControlStates(); repaint(); };
-    addChildComponent(group.enableButton);
-
-    group.octaveBox.addItemList({ "-2 Oct", "-1 Oct", "0 Oct", "+1 Oct", "+2 Oct" }, 1);
-    addChildComponent(group.octaveBox);
-
-    group.orderBox.addItemList({ "Low -> Hi", "Hi -> Low", "Center" }, 1);
-    addChildComponent(group.orderBox);
-
-    group.allKeysButton.onClick = [this, engineWallIdx] {
-        processorRef.getEngineBank().setWallKeyMask(engineWallIdx, 0xFFFFu);
-    };
-    group.triadKeysButton.onClick = [this, engineWallIdx] {
-        processorRef.getEngineBank().setWallKeyMask(engineWallIdx, 0x5555u);
-    };
-    addChildComponent(group.allKeysButton);
-    addChildComponent(group.triadKeysButton);
-
-    group.enableAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processorRef.apvts, onParamId, group.enableButton);
-    group.octaveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-        processorRef.apvts, octParamId, group.octaveBox);
-    group.orderAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-        processorRef.apvts, orderParamId, group.orderBox);
-}
-
-void SEQLensAudioProcessorEditor::setKnobEnabled(LabeledKnob& target, bool enabled)
-{
-    target.slider.setEnabled(enabled);
-    target.slider.setInterceptsMouseClicks(enabled, enabled);
-    target.slider.repaint();
-    target.label.setAlpha(enabled ? 1.0f : 0.36f);
-}
-
-void SEQLensAudioProcessorEditor::updateWallControlStates()
-{
-    for (auto& wg : wallGroups)
-    {
-        const bool on = wg.enableButton.getToggleState();
-        wg.enableButton.setButtonText(on ? "ON" : "MUTE");
-        wg.octaveBox.setEnabled(on);
-        wg.orderBox.setEnabled(on);
-        wg.allKeysButton.setEnabled(on);
-        wg.triadKeysButton.setEnabled(on);
-    }
-}
-
-void SEQLensAudioProcessorEditor::updateRangeSummaryButton()
-{
-    int activeCount = 0;
-    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
-    {
-        if (processorRef.isParamRangeActive(static_cast<RangeParamSlot>(i)))
-            ++activeCount;
-    }
-
-    const bool shouldShow = (activeCount > 0);
-    clearRangesButton.setButtonText("Clear " + juce::String(activeCount) + (activeCount == 1 ? " Range" : " Ranges"));
-    if (clearRangesButton.isVisible() != shouldShow)
-    {
-        clearRangesButton.setVisible(shouldShow);
-        resized();
-    }
-    else
-    {
-        clearRangesButton.repaint();
-    }
-}
-
-void SEQLensAudioProcessorEditor::clearAllParameterRanges()
-{
-    LabeledKnob* rangedKnobs[] = {
-        &bpmKnob, &speedKnob, &noteCountKnob, &baseOctKnob, &octRangeKnob,
-        &gravityKnob, &frictionKnob, &chaosKnob,
-        &gateKnob, &velKnob, &velVarKnob, &ratchetProbKnob, &glideKnob
-    };
-    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
-        processorRef.setParamRange(static_cast<RangeParamSlot>(i), false, 0.5f);
-    for (auto* k : rangedKnobs)
-        k->slider.setRangeEndNormalized(static_cast<float>(k->slider.valueToProportionOfLength(k->slider.getValue())), false);
-    updateRangeSummaryButton();
-}
-
-/**
- * Updates visibility of expandable panels (Ricochet 4-Wall & Chord Grid) and
- * dims physics knobs that are unused by the currently selected sequencer engine.
- */
-void SEQLensAudioProcessorEditor::updateControlAvailability()
-{
-    const bool syncDaw = syncDawToggle.getToggleState();
-    const auto engine = static_cast<SequencerEngineType>(juce::jmax(0, engineCombo.box.getSelectedItemIndex()));
-    showRicochetPanel = (engine == SequencerEngineType::RicochetChamber);
-    showChordPanel = chordFollowButton.getToggleState();
-
-    chordFollowButton.setButtonText(showChordPanel ? "Chord Follow ON" : "Follow Chords");
-    chordTrackComponent.setVisible(showChordPanel);
-
-    for (auto& wg : wallGroups)
-    {
-        wg.enableButton.setVisible(showRicochetPanel);
-        wg.octaveBox.setVisible(showRicochetPanel);
-        wg.orderBox.setVisible(showRicochetPanel);
-        wg.allKeysButton.setVisible(showRicochetPanel);
-        wg.triadKeysButton.setVisible(showRicochetPanel);
-    }
-
-    setKnobEnabled(bpmKnob, !syncDaw);
-
-    bool useGravity = true;
-    bool useFriction = true;
-    bool useChaos = true;
-
-    switch (engine)
-    {
-        case SequencerEngineType::FlywheelRegister:
-            useGravity = false;
-            break;
-        case SequencerEngineType::DoublePendulum:
-            useChaos = false;
-            break;
-        case SequencerEngineType::BallisticRails:
-            useFriction = false;
-            useChaos = false;
-            break;
-        case SequencerEngineType::LissajousLoom:
-            useFriction = false;
-            break;
-        case SequencerEngineType::PlanetaryGears:
-            useGravity = false;
-            useFriction = false;
-            useChaos = false;
-            break;
-        case SequencerEngineType::MarkovWeb:
-            useGravity = false;
-            useFriction = false;
-            break;
-        default:
-            break;
-    }
-
-    setKnobEnabled(gravityKnob, useGravity);
-    setKnobEnabled(frictionKnob, useFriction);
-    setKnobEnabled(chaosKnob, useChaos);
-}
-
-/** Refreshes context-aware hover tooltips for every dial, switch, and menu on the faceplate. */
-void SEQLensAudioProcessorEditor::updateContextTooltips()
-{
-    const auto engine = static_cast<SequencerEngineType>(juce::jmax(0, engineCombo.box.getSelectedItemIndex()));
-    const bool syncDaw = syncDawToggle.getToggleState();
-    const bool accentOn = accentToggle.getToggleState();
-    const bool loopFrozen = loopFreezeToggle.getToggleState();
-    const int ratchetIdx = juce::jmax(0, ratchetCombo.box.getSelectedItemIndex());
-    const int logicIdx = juce::jmax(0, logicModeCombo.box.getSelectedItemIndex());
-    const int gateIdx = juce::jmax(0, gateTypeCombo.box.getSelectedItemIndex());
-    const bool monoMode = voicingCombo.box.getSelectedItemIndex() == 1;
-
-    auto setKnobTip = [](LabeledKnob& k, const juce::String& tip) {
-        k.slider.setTooltip(tip);
-        k.label.setTooltip(tip);
-    };
-    auto setComboTip = [](LabeledCombo& c, const juce::String& tip) {
-        c.box.setTooltip(tip);
-        c.label.setTooltip(tip);
-    };
-
-    juce::String engTip, gravTip, fricTip, chaosTip, notesTip, speedTip;
-    switch (engine)
-    {
-        case SequencerEngineType::VectorPlane:
-            engTip   = "Vector Plane: Magnetic cursor orbits a 4x4 Cartesian pitch matrix.";
-            gravTip  = "Gravity: Magnetic spring attraction pulling the cursor toward center. Right-drag for random range.";
-            fricTip  = "Damping: Viscous drag calming orbital cursor velocity. Right-drag for random range.";
-            chaosTip = "Chaos: Rotational curl force carving wider paths across the grid. Right-drag for random range.";
-            notesTip = "Notes: Quantized scale degrees mapped across the 16 matrix cells. Right-drag for random range.";
-            speedTip = "Speed: Scales cursor velocity and clock step rate. Right-drag for random range.";
-            break;
-        case SequencerEngineType::GaltonDrop:
-            engTip   = "Galton Drop: Weighted spheres fall through a pinboard into 16 pitch-memory bins.";
-            gravTip  = "Gravity: Downward acceleration on falling spheres. Right-drag for random range.";
-            fricTip  = "Damping: Absorbs bounce energy on peg and wall collisions. Right-drag for random range.";
-            chaosTip = "Chaos: Lateral peg scatter and memory-bin overwrite probability. Right-drag for random range.";
-            notesTip = "Notes: Active memory loop length and scale degree pool. Right-drag for random range.";
-            speedTip = "Speed: Accelerates sphere drop physics and clock playback. Right-drag for random range.";
-            break;
-        case SequencerEngineType::FlywheelRegister:
-            engTip   = "Flywheel Register: Rotating 16-bit magnetic shift register under a read head.";
-            gravTip  = "Gravity (Inactive): Not used by Flywheel Register.";
-            fricTip  = "Damping: Rotational stabilization pulling the flywheel toward target speed. Right-drag for random range.";
-            chaosTip = "Chaos: Bit-flip mutation chance per step to evolve the locked register loop. Right-drag for random range.";
-            notesTip = "Notes: Quantized scale note pool decoded from the register byte. Right-drag for random range.";
-            speedTip = "Speed: Rotor angular velocity and shift-register clock speed. Right-drag for random range.";
-            break;
-        case SequencerEngineType::DoublePendulum:
-            engTip   = "Double Pendulum: Coupled Lagrangian two-arm pendulum triggering on center-axis crossings.";
-            gravTip  = "Gravity: Gravitational pull driving faster, punchier pendulum swings. Right-drag for random range.";
-            fricTip  = "Damping: Pivot friction to calm chaotic high-energy flips. Right-drag for random range.";
-            chaosTip = "Chaos (Inactive): Not used by Double Pendulum — chaos emerges naturally from arm physics.";
-            notesTip = "Notes: Quantized scale degrees spanned by lower bob height. Right-drag for random range.";
-            speedTip = "Speed: Scales pendulum simulation speed and clock stepping. Right-drag for random range.";
-            break;
-        case SequencerEngineType::GravityFlock:
-            engTip   = "Gravity Flock: Eight harmonic particles drifting around six attractor wells.";
-            gravTip  = "Gravity: Pull drawing particles closer to their harmonic wells. Right-drag for random range.";
-            fricTip  = "Damping: Orbital drag smoothing drift velocity. Right-drag for random range.";
-            chaosTip = "Chaos: Tangential swirl slingshotting particles into wider orbits. Right-drag for random range.";
-            notesTip = "Notes: Scale degrees mapped vertically across the drift field. Right-drag for random range.";
-            speedTip = "Speed: Multiplies particle orbital velocity and step cadence. Right-drag for random range.";
-            break;
-        case SequencerEngineType::BallisticRails:
-            engTip   = "Ballistic Rails: Four kinetic runners ricocheting between elastic bumpers.";
-            gravTip  = "Gravity: Drives runner travel velocity along all four lanes. Right-drag for random range.";
-            fricTip  = "Damping (Inactive): Not used by Ballistic Rails — rebounds stay elastic.";
-            chaosTip = "Chaos (Inactive): Not used by Ballistic Rails — rail motion stays deterministic.";
-            notesTip = "Notes: Quantized note pool distributed along the four rails. Right-drag for random range.";
-            speedTip = "Speed: Scales runner speed and step rate. Right-drag for random range.";
-            break;
-        case SequencerEngineType::RippleTank:
-            engTip   = "Ripple Tank: 4x4 elastic membrane propagating ripples across neighboring cells.";
-            gravTip  = "Gravity: Membrane spring tension for faster wave propagation. Right-drag for random range.";
-            fricTip  = "Damping: Wave decay rate controlling how long ripples resonate. Right-drag for random range.";
-            chaosTip = "Chaos: Random cell trigger chance and wave excitation. Right-drag for random range.";
-            notesTip = "Notes: Quantized scale degrees mapped to wave peak elevation. Right-drag for random range.";
-            speedTip = "Speed: Scales wave propagation and step clock speed. Right-drag for random range.";
-            break;
-        case SequencerEngineType::LissajousLoom:
-            engTip   = "Lissajous Loom: Dual harmonic phase oscillators tracing continuous vector ribbons.";
-            gravTip  = "Gravity: Horizontal harmonic frequency shaping pitch contour sweeps. Right-drag for random range.";
-            fricTip  = "Damping (Inactive): Not used by Lissajous Loom — ribbons remain lossless.";
-            chaosTip = "Chaos: Vertical harmonic tension for polyrhythmic Lissajous figures. Right-drag for random range.";
-            notesTip = "Notes: Quantized note range spanned by the vector ribbon. Right-drag for random range.";
-            speedTip = "Speed: Multiplies Lissajous sweep speed and step rate. Right-drag for random range.";
-            break;
-        case SequencerEngineType::PlanetaryGears:
-            engTip   = "Planetary Gears: Concentric Euclidean striker rings distributing even rhythmic pulses.";
-            gravTip  = "Gravity (Inactive): Not used by Planetary Gears — Euclidean pulses are geometric.";
-            fricTip  = "Damping (Inactive): Not used by Planetary Gears — gear speed stays clock-locked.";
-            chaosTip = "Chaos (Inactive): Not used by Planetary Gears — pulse spacing stays exact.";
-            notesTip = "Notes: Sets Euclidean cycle step count and scale degree pool. Right-drag for random range.";
-            speedTip = "Speed: Multiplies gear rotation and rhythmic pulse rate. Right-drag for random range.";
-            break;
-        case SequencerEngineType::MarkovWeb:
-            engTip   = "Markov Web: Probabilistic 8-node spring-filament state graph.";
-            gravTip  = "Gravity (Inactive): Not used by Markov Web.";
-            fricTip  = "Damping (Inactive): Not used by Markov Web.";
-            chaosTip = "Chaos: Probability of random long jumps vs stepwise neighbor moves. Right-drag for random range.";
-            notesTip = "Notes: Scale note pool mapped around the 8-node graph. Right-drag for random range.";
-            speedTip = "Speed: Controls transition cadence between Markov nodes. Right-drag for random range.";
-            break;
-        case SequencerEngineType::RicochetChamber:
-        default:
-            engTip   = "Ricochet Chamber: 4-wall customizable perimeter keyboard — click wall keys to toggle notes, drag inside to launch balls.";
-            gravTip  = "Gravity: Adds downward gravitational arc pulling bouncing balls toward the bottom keyboard. Right-drag for random range.";
-            fricTip  = "Damping: Controls wall bounce energy absorption. Right-drag for random range.";
-            chaosTip = "Chaos: Random deflection angle on wall impacts to vary bounce trajectories. Right-drag for random range.";
-            notesTip = "Wall Keys (Notes): Number of keys arranged along each of the 4 perimeter walls (2-16). Right-drag for random range.";
-            speedTip = "Speed: Controls bouncing ball travel speed across the chamber. Right-drag for random range.";
-            break;
-    }
-
-    tooltipsToggle.setTooltip("Tooltips: Check to show context-aware hover help popups for all faceplate controls.");
-    setComboTip(engineCombo, engTip);
-    clearRangesButton.setTooltip("Clear All Parameter Ranges: Removes every active right-click randomization arc.");
-
-    setComboTip(durationCombo,
-                engine == SequencerEngineType::RicochetChamber
-                    ? "Note Duration: Sets held rhythmic length for each wall-impact note (1/64 to 4 Bars)."
-                    : "Note Duration: Musical step division from 1/64th plucks up to 4-bar drones.");
-    setComboTip(rootCombo, showChordPanel
-        ? "Root Note (Fallback): Used on empty bars while Chord Follow is active."
-        : "Root Note: Transposes the tonal key center for quantized MIDI output.");
-    setComboTip(scaleCombo, showChordPanel
-        ? "Musical Scale (Fallback): Used on empty bars while Chord Follow is active."
-        : "Musical Scale: Quantizes all physics pitches into the selected musical mode.");
-    chordFollowButton.setTooltip(showChordPanel
-        ? "Chord Follow (ACTIVE): Sequencer notes automatically follow the 8/16/32-bar chord grid above. Click to disable and collapse the grid."
-        : "Follow Chords: Click to expand the 8/16/32-bar chord progression grid and dynamically shift the key to match each chord.");
-
-    syncDawToggle.setTooltip(syncDaw
-        ? "DAW Tempo Sync (SYNC): Clock is locked to host DAW BPM and transport. Turn off to use the Tempo dial."
-        : "DAW Tempo Sync (FREE): Clock runs from the internal Tempo dial independently of DAW transport.");
-
-    setKnobTip(bpmKnob, syncDaw
-        ? "Tempo (Locked): Driven by host DAW BPM while DAW Sync is ON."
-        : "Free Tempo (BPM): Internal clock speed in beats per minute. Right-drag to set random range.");
-    setKnobTip(speedKnob, speedTip);
-    setKnobTip(noteCountKnob, notesTip);
-    setKnobTip(baseOctKnob, engine == SequencerEngineType::RicochetChamber
-        ? "Base Octave: Reference octave floor; each of the 4 walls adds its own octave offset. Right-drag for random range."
-        : "Base Octave: Lowest octave anchor for quantized MIDI notes. Right-drag for random range.");
-    setKnobTip(octRangeKnob, "Octave Range: Number of octaves above Base Octave that notes can span. Right-drag for random range.");
-    setKnobTip(gravityKnob, gravTip);
-    setKnobTip(frictionKnob, fricTip);
-    setKnobTip(chaosKnob, chaosTip);
-
-    setKnobTip(gateKnob, monoMode
-        ? "Gate Length (%): Hold duration before Note-Off (>100% legato; Monophonic voicing chokes overlaps unless Glide fires). Right-drag for random range."
-        : "Gate Length (%): Hold duration before Note-Off; short gates yield plucks, >100% creates legato overlap. Right-drag for random range.");
-    setKnobTip(velKnob, accentOn
-        ? "Velocity: Base MIDI loudness (Binary Accent ON boosts accented hits and softens unaccented hits). Right-drag for random range."
-        : "Velocity: Base MIDI note loudness (1-127) before physics dynamics and humanization. Right-drag for random range.");
-    setKnobTip(velVarKnob, accentOn
-        ? "Velocity Variety: Turn Accent Mode off for organic velocity humanization. Right-drag for random range."
-        : "Velocity Variety: Randomizes loudness around Base Velocity for expressive dynamics. Right-drag for random range.");
-    setKnobTip(ratchetProbKnob, ratchetIdx == 0
-        ? "Ratchet Probability: Select 2x, 3x, or 4x in Ratchets to activate burst retriggers. Right-drag for random range."
-        : "Ratchet Probability: Chance that a hit subdivides into a rapid-fire burst. Right-drag for random range.");
-    setKnobTip(glideKnob, "Glide / Slide: Sends MIDI CC65/CC5 portamento and overlapping legato notes for smooth pitch bends. Right-drag for random range.");
-    setComboTip(ratchetCombo, "Ratchets: Subdivides a single note event into 2x, 3x, or 4x rapid-fire retrigger bursts.");
-    accentToggle.setTooltip(accentOn
-        ? "Binary Accent Mode (ON): Switches hits sharply between accented and unaccented velocity levels."
-        : "Binary Accent Mode (OFF / Humanize): Uses smooth velocity variety and physics impact loudness.");
-
-    setKnobTip(mutationKnob, loopFrozen
-        ? "Mutation Rate: Gradually mutates pitches inside the frozen loop on each pass (0% = exact replay)."
-        : "Mutation Rate: Controls how aggressively stored sequence pitches evolve across cycles.");
-    setComboTip(loopBarsCombo, "Looper Window: Sets how many bars of recent generative MIDI output are locked when Freeze Loop is engaged.");
-
-    const char* logicTips[4] = {
-        "Boolean Logic (OFF): Physics Bit A triggers notes directly.",
-        "Boolean Logic (AND): Fires only when both Bit A and Bit B are active, thinning busy patterns.",
-        "Boolean Logic (OR): Fires whenever either Bit A or Bit B is active for denser fills.",
-        "Boolean Logic (XOR): Fires only when Bit A and Bit B differ for syncopated grooves."
-    };
-    setComboTip(logicModeCombo, logicTips[juce::jlimit(0, 3, logicIdx)]);
-
-    const char* gateTips[3] = {
-        "Gate Type (Single): Rising-edge only — ignores consecutive active steps until a rest.",
-        "Gate Type (Multiple): Re-triggers a fresh MIDI note on every active step.",
-        "Gate Type (Hold): Ties consecutive active steps together into sustained legato phrases."
-    };
-    setComboTip(gateTypeCombo, gateTips[juce::jlimit(0, 2, gateIdx)]);
-
-    setComboTip(voicingCombo, monoMode
-        ? "Voicing (Monophonic): Sends Note-Off to cut off the previous note before each new trigger."
-        : "Voicing (Polyphonic): Overlapping notes and chords ring out freely together.");
-
-    loopFreezeToggle.setTooltip(loopFrozen
-        ? "Freeze Loop (LOCKED): Replaying the captured loop window. Click to resume live physics generation."
-        : "Freeze Loop (LIVE): Click to freeze the last captured bars into a repeatable MIDI loop.");
-    clearLoopButton.setTooltip("Clear Buffer: Erases the rolling loop capture memory and resumes live generation.");
-
-    for (auto& wg : wallGroups)
-    {
-        wg.enableButton.setTooltip(wg.title + ": Mute or enable MIDI triggering when balls bounce off this wall.");
-        wg.octaveBox.setTooltip(wg.title + " Octave: Transposes this wall's keyboard from -2 to +2 octaves relative to Base Octave.");
-        wg.orderBox.setTooltip(wg.title + " Key Order: Choose ascending (Low->Hi), descending (Hi->Low), or symmetrical Center-Out pitch mapping.");
-        wg.allKeysButton.setTooltip(wg.title + " All Keys: Enable every note key along this wall.");
-        wg.triadKeysButton.setTooltip(wg.title + " Triad Mask: Enable alternating chordal scale degrees (1-3-5-7) along this wall.");
-    }
-}
-
-/** Renders the static walnut cheeks, brushed steel faceplate, screws, and nameplate at Retina backing scale. */
-void SEQLensAudioProcessorEditor::rebuildChassisBackground(float backingScale)
-{
-    const auto full = getLocalBounds();
-    if (full.getWidth() <= 0 || full.getHeight() <= 0)
-        return;
-
-    const float scale = juce::jlimit(1.0f, 3.0f, backingScale);
-    chassisBgScale = scale;
-    const int pxW = juce::jmax(1, juce::roundToInt(static_cast<float>(full.getWidth()) * scale));
-    const int pxH = juce::jmax(1, juce::roundToInt(static_cast<float>(full.getHeight()) * scale));
-
-    chassisBgCache = juce::Image(juce::Image::RGB, pxW, pxH, false);
-    juce::Graphics g(chassisBgCache);
-    g.addTransform(juce::AffineTransform::scale(scale));
-
-    const int cheekW = 24;
-    AnalogLookAndFeel::drawWalnutSideCheek(g, full.withWidth(cheekW), true);
-    AnalogLookAndFeel::drawWalnutSideCheek(g, full.withLeft(full.getRight() - cheekW), false);
-
-    const auto plate = full.reduced(cheekW, 0);
-    AnalogLookAndFeel::drawBrushedSteelFaceplate(g, plate);
-
-    // Corner machined chassis screws
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 13), 15.0f, 5.2f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 13), 15.0f, 5.2f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getX() + 13), static_cast<float>(plate.getBottom() - 15), 5.2f);
-    AnalogLookAndFeel::drawChassisScrew(g, static_cast<float>(plate.getRight() - 13), static_cast<float>(plate.getBottom() - 15), 5.2f);
-
-    // Top engraved SEQ LENS / DAZ CORP nameplate
-    g.setColour(juce::Colour(0xff1b1d20));
-    g.setFont(AnalogLookAndFeel::makeSansFont(24.0f, juce::Font::bold));
-    g.drawText("SEQ LENS", plate.getX() + 28, 12, 150, 28, juce::Justification::centredLeft);
-
-    g.setColour(juce::Colour(0xff494e55));
-    g.setFont(AnalogLookAndFeel::makeMonoFont(11.0f, juce::Font::bold));
-    g.drawText("DAZ CORP", plate.getX() + 162, 19, 120, 18, juce::Justification::centredLeft);
-
-    // Header bottom engraved divider
-    g.setColour(juce::Colour(0xff8c929a));
-    g.drawHorizontalLine(headerDividerY, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
-    g.setColour(juce::Colours::white.withAlpha(0.35f));
-    g.drawHorizontalLine(headerDividerY + 1, static_cast<float>(plate.getX() + 18), static_cast<float>(plate.getRight() - 18));
+    if (!applyingFromWebView.load(std::memory_order_relaxed))
+        hostStateDirty.store(true, std::memory_order_release);
 }
 
 void SEQLensAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    const float currentScale = juce::jlimit(1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    const int expectedW = juce::jmax(1, juce::roundToInt(static_cast<float>(getWidth()) * currentScale));
-    const int expectedH = juce::jmax(1, juce::roundToInt(static_cast<float>(getHeight()) * currentScale));
-
-    if (chassisBgCache.isNull()
-        || chassisBgCache.getWidth() != expectedW
-        || chassisBgCache.getHeight() != expectedH
-        || std::abs(chassisBgScale - currentScale) > 0.05f)
-    {
-        rebuildChassisBackground(currentScale);
-    }
-
-    if (chassisBgCache.isValid())
-        g.drawImage(chassisBgCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
-
-    // Recessed Ricochet 4-Wall Perimeter Keyboards panel
-    if (showRicochetPanel && !ricochetPanelBounds.isEmpty())
-    {
-        AnalogLookAndFeel::drawRecessedSectionPanel(
-            g, ricochetPanelBounds,
-            "4-WALL PERIMETER KEYBOARDS",
-            "Click keys on the chamber walls above to toggle individual notes",
-            24.0f);
-
-        for (size_t i = 0; i < wallGroups.size(); ++i)
-        {
-            AnalogLookAndFeel::drawWallSubCard(
-                g, wallCardBounds[i],
-                wallGroups[i].title,
-                wallGroups[i].isAmberAccent,
-                wallGroups[i].enableButton.getToggleState());
-        }
-    }
-
-    // Section 1 Recessed Panel
-    AnalogLookAndFeel::drawRecessedSectionPanel(
-        g, sec1Bounds,
-        "CLOCK, PITCH QUANTIZER & PHYSICS DYNAMICS",
-        {},
-        30.0f);
-
-    // Section 2 Recessed Panel (Bottom-Left)
-    AnalogLookAndFeel::drawRecessedSectionPanel(
-        g, sec2Bounds,
-        "ARTICULATION & EXPRESSION",
-        {},
-        26.0f);
-
-    if (sec2InnerDividerY > 0.0f)
-    {
-        g.setColour(juce::Colour(0xff9da3ab));
-        g.drawHorizontalLine(static_cast<int>(sec2InnerDividerY), sec2Bounds.getX() + 10.0f, sec2Bounds.getRight() - 10.0f);
-    }
-
-    // Section 3 Recessed Panel (Bottom-Right)
-    AnalogLookAndFeel::drawRecessedSectionPanel(
-        g, sec3Bounds,
-        "EVOLUTION, LOOP CAPTURE & BOOLEAN LOGIC",
-        {},
-        26.0f);
-
-    if (sec3InnerDividerY > 0.0f)
-    {
-        g.setColour(juce::Colour(0xff9da3ab));
-        g.drawHorizontalLine(static_cast<int>(sec3InnerDividerY), sec3Bounds.getX() + 10.0f, sec3Bounds.getRight() - 10.0f);
-    }
+    // Dark chassis backdrop visible for a single frame while the embedded WebView initializes
+    g.fillAll(juce::Colour(0xff141619));
 }
 
 void SEQLensAudioProcessorEditor::resized()
 {
-    const auto plate = getLocalBounds().reduced(24, 0);
-    auto area = plate.reduced(18, 10);
+    if (webView != nullptr)
+        webView->setBounds(getLocalBounds());
+}
 
-    // 1. Top Header Bar (42px)
-    auto headerRow = area.removeFromTop(38);
-    headerDividerY = headerRow.getBottom() + 4;
-    area.removeFromTop(10);
+void SEQLensAudioProcessorEditor::timerCallback()
+{
+    if (webView == nullptr || !uiReadyReceived)
+        return;
 
-    if (clearRangesButton.isVisible())
+    const uint64_t currentHostRev = processorRef.getHostStateRevision();
+    if (currentHostRev != lastSyncedHostRevision || hostStateDirty.exchange(false, std::memory_order_acq_rel))
     {
-        clearRangesButton.setBounds(headerRow.removeFromRight(114).reduced(0, 5));
-        headerRow.removeFromRight(8);
+        lastSyncedHostRevision = currentHostRev;
+        pushFullStateToWebView();
     }
-    engineCombo.box.setBounds(headerRow.removeFromRight(226).reduced(0, 4));
-    headerRow.removeFromRight(6);
-    engineCombo.label.setBounds(headerRow.removeFromRight(80).reduced(0, 6));
-    headerRow.removeFromRight(12);
-    tooltipsToggle.setBounds(headerRow.removeFromRight(80).reduced(0, 6));
 
-    // Calculate vertical heights cleanly so everything fits harmoniously
-    const int availH = area.getHeight();
-    const int gap = 10;
-    const int wallPanelH = showRicochetPanel ? 94 : 0;
-    const int chordPanelH = showChordPanel ? 124 : 0;
-    const int extraGaps = (showRicochetPanel ? 1 : 0) + (showChordPanel ? 1 : 0);
-    const bool compact = showRicochetPanel || showChordPanel;
-    const int sec1H = juce::jlimit(126, 154, static_cast<int>(availH * (compact ? 0.205f : 0.235f)));
-    const int bottomH = juce::jlimit(148, 186, static_cast<int>(availH * (compact ? 0.235f : 0.275f)));
-    const int lensH = juce::jmax(176, availH - sec1H - bottomH - wallPanelH - chordPanelH - gap * (2 + extraGaps));
+    pushTelemetryToWebView();
+}
 
-    // 2. Centerpiece Recessed CRT Lens Window
-    lensComponent.setBounds(area.removeFromTop(lensH));
-    area.removeFromTop(gap);
+void SEQLensAudioProcessorEditor::pushFullStateToWebView()
+{
+    if (webView == nullptr)
+        return;
 
-    // 3. Optional Ricochet 4-Wall Customizer Panel
-    if (showRicochetPanel)
+    auto& apvts = processorRef.apvts;
+    juce::DynamicObject::Ptr obj = new juce::DynamicObject();
+
+    obj->setProperty("sequencerEngine", static_cast<int>(readRawParam(apvts, "sequencerEngine", 0.0f)));
+    obj->setProperty("syncToDaw",       readRawParam(apvts, "syncToDaw", 1.0f) > 0.5f);
+    obj->setProperty("tempoBpm",        static_cast<double>(readRawParam(apvts, "tempoBpm", 118.0f)));
+    obj->setProperty("speedMult",       static_cast<double>(readRawParam(apvts, "speedMult", 1.0f)));
+    obj->setProperty("durationDiv",     static_cast<int>(readRawParam(apvts, "durationDiv", 2.0f)));
+    obj->setProperty("noteCount",       static_cast<int>(std::round(readRawParam(apvts, "noteCount", 8.0f))));
+    obj->setProperty("rootNote",        static_cast<int>(readRawParam(apvts, "rootNote", 0.0f)));
+    obj->setProperty("scaleType",       static_cast<int>(readRawParam(apvts, "scaleType", 2.0f)));
+    obj->setProperty("baseOctave",      static_cast<int>(std::round(readRawParam(apvts, "baseOctave", 3.0f))));
+    obj->setProperty("octaveRange",     static_cast<int>(std::round(readRawParam(apvts, "octaveRange", 2.0f))));
+
+    obj->setProperty("physicsGravity",  static_cast<double>(readRawParam(apvts, "physicsGravity", 0.58f)));
+    obj->setProperty("physicsFriction", static_cast<double>(readRawParam(apvts, "physicsFriction", 0.20f)));
+    obj->setProperty("physicsChaos",    static_cast<double>(readRawParam(apvts, "physicsChaos", 0.34f)));
+
+    obj->setProperty("gateLengthPct",   static_cast<double>(readRawParam(apvts, "gateLengthPct", 78.0f)));
+    obj->setProperty("velocityBase",    static_cast<int>(std::round(readRawParam(apvts, "velocityBase", 98.0f))));
+    obj->setProperty("velocityVariety", static_cast<double>(readRawParam(apvts, "velocityVariety", 0.28f)));
+    obj->setProperty("accentMode",      readRawParam(apvts, "accentMode", 0.0f) > 0.5f);
+    obj->setProperty("ratchetCount",    static_cast<int>(readRawParam(apvts, "ratchetCount", 0.0f)));
+    obj->setProperty("ratchetProb",     static_cast<double>(readRawParam(apvts, "ratchetProb", 0.22f)));
+    obj->setProperty("glideAmount",     static_cast<double>(readRawParam(apvts, "glideAmount", 0.18f)));
+
+    obj->setProperty("mutationRate",    static_cast<double>(readRawParam(apvts, "mutationRate", 0.18f)));
+    obj->setProperty("loopFreeze",      readRawParam(apvts, "loopFreeze", 0.0f) > 0.5f);
+    obj->setProperty("loopBars",        static_cast<int>(readRawParam(apvts, "loopBars", 1.0f)));
+    obj->setProperty("logicMode",       static_cast<int>(readRawParam(apvts, "logicMode", 0.0f)));
+    obj->setProperty("gateType",        static_cast<int>(readRawParam(apvts, "gateType", 1.0f)));
+    obj->setProperty("voicingMode",     static_cast<int>(readRawParam(apvts, "voicingMode", 0.0f)));
+
+    obj->setProperty("chordFollowOn",   readRawParam(apvts, "chordFollowOn", 0.0f) > 0.5f);
+    obj->setProperty("chordGridBars",   static_cast<int>(readRawParam(apvts, "chordGridBars", 0.0f)));
+    obj->setProperty("chordMatchMode",  static_cast<int>(readRawParam(apvts, "chordMatchMode", 0.0f)));
+    obj->setProperty("showTooltips",    readRawParam(apvts, "showTooltips", 1.0f) > 0.5f);
+
+    // 4 Ricochet Chamber perimeter walls (0=Top, 1=Right, 2=Bottom, 3=Left)
+    static constexpr const char* kWallPrefixes[4] = { "wallTop", "wallRight", "wallBottom", "wallLeft" };
+    juce::Array<juce::var> wallsArr;
+    wallsArr.ensureStorageAllocated(4);
+    for (int w = 0; w < 4; ++w)
     {
-        auto wallRect = area.removeFromTop(wallPanelH);
-        ricochetPanelBounds = wallRect.toFloat();
-        area.removeFromTop(gap);
+        juce::DynamicObject::Ptr wObj = new juce::DynamicObject();
+        const juce::String pfx(kWallPrefixes[w]);
+        wObj->setProperty("enabled",      readRawParam(apvts, (pfx + "On").toRawUTF8(), 1.0f) > 0.5f);
+        wObj->setProperty("octaveOffset", static_cast<int>(std::round(readRawParam(apvts, (pfx + "Oct").toRawUTF8(), 0.0f))));
+        wObj->setProperty("orderMode",    static_cast<int>(readRawParam(apvts, (pfx + "Order").toRawUTF8(), 0.0f)));
+        wObj->setProperty("keyMask",      static_cast<int>(processorRef.getEngineBank().getWallKeyMask(w)));
+        wallsArr.add(juce::var(wObj.get()));
+    }
+    obj->setProperty("walls", wallsArr);
 
-        auto cardsRow = wallRect.withTrimmedTop(27).reduced(8, 5);
-        const int cardGap = 8;
-        const int cardW = (cardsRow.getWidth() - cardGap * 3) / 4;
-        for (size_t i = 0; i < wallGroups.size(); ++i)
+    // 13 Right-Drag Dial Random Ranges (converted from [0..1] normalized back to exact denormalized values)
+    juce::Array<juce::var> rangesArr;
+    rangesArr.ensureStorageAllocated(static_cast<int>(RangeParamSlot::Count));
+    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
+    {
+        const auto slot = static_cast<RangeParamSlot>(i);
+        const bool active = processorRef.isParamRangeActive(slot);
+        const float endNorm = processorRef.getParamRangeEndNormalized(slot);
+        float endDenorm = endNorm;
+        if (auto* rp = apvts.getParameter(kRangeParamIds[static_cast<size_t>(i)]))
+            endDenorm = rp->convertFrom0to1(endNorm);
+
+        juce::DynamicObject::Ptr rObj = new juce::DynamicObject();
+        rObj->setProperty("slot",     i);
+        rObj->setProperty("active",   active);
+        rObj->setProperty("endValue", static_cast<double>(endDenorm));
+        rangesArr.add(juce::var(rObj.get()));
+    }
+    obj->setProperty("paramRanges", rangesArr);
+
+    // Chord Progression Track blocks
+    const auto chordSnap = processorRef.getChordTrackBuffer().read();
+    juce::Array<juce::var> chordsArr;
+    chordsArr.ensureStorageAllocated(chordSnap.count);
+    for (int i = 0; i < chordSnap.count; ++i)
+    {
+        const auto& slot = chordSnap.slots[static_cast<size_t>(i)];
+        juce::DynamicObject::Ptr cObj = new juce::DynamicObject();
+        cObj->setProperty("name",       juce::String(slot.name));
+        cObj->setProperty("startBar",   slot.startBar);
+        cObj->setProperty("lengthBars", slot.lengthBars);
+        chordsArr.add(juce::var(cObj.get()));
+    }
+    obj->setProperty("chords", chordsArr);
+
+    webView->emitEventIfBrowserIsVisible(juce::Identifier("stateSync"), juce::var(obj.get()));
+}
+
+void SEQLensAudioProcessorEditor::recomputeUpcomingEvents(const LookaheadSnapshot& ctx)
+{
+    upcomingCount = 0;
+    upcomingElapsedSec = 0.0f;
+
+    cachedChordSnap = processorRef.getChordTrackBuffer().read();
+    cachedChordSnap.enabled = ctx.chordFollowEnabled;
+    cachedChordSnap.totalBars = ctx.chordGridBars;
+    cachedChordSnap.chordTonesOnly = ctx.chordTonesOnly;
+
+    const double horizonSec = 2.6;
+    const double beatsPerSec = std::max(20.0, ctx.bpm) / 60.0;
+
+    if (ctx.isFrozen && ctx.frozenCount > 0 && ctx.loopLengthBeats > 0.0)
+    {
+        const double len = ctx.loopLengthBeats;
+        const double horizonBeats = horizonSec * beatsPerSec;
+        double currPhase = std::fmod(ctx.internalBeatPosition, len);
+        if (currPhase < 0.0)
+            currPhase += len;
+
+        const int maxCycles = static_cast<int>(std::ceil((horizonBeats + len) / len));
+        for (int cycle = 0; cycle <= maxCycles && upcomingCount < kMaxUpcoming; ++cycle)
         {
-            auto card = cardsRow.removeFromLeft(i == 3 ? cardsRow.getWidth() : cardW);
-            wallCardBounds[i] = card.toFloat();
-            if (i < 3)
-                cardsRow.removeFromLeft(cardGap);
+            for (size_t i = 0; i < ctx.frozenCount && upcomingCount < kMaxUpcoming; ++i)
+            {
+                const auto& ev = ctx.frozenEvents[i];
+                if (!ev.active)
+                    continue;
 
-            auto innerCard = card.reduced(6, 4);
-            auto topRow = innerCard.removeFromTop(18);
-            wallGroups[i].enableButton.setBounds(topRow.removeFromRight(46));
+                const double deltaBeats = (static_cast<double>(cycle) * len + ev.beatOffset) - currPhase;
+                if (deltaBeats <= 0.002 || deltaBeats > horizonBeats)
+                    continue;
 
-            innerCard.removeFromTop(4);
-            auto midRow = innerCard.removeFromTop(20);
-            const int halfW = (midRow.getWidth() - 5) / 2;
-            wallGroups[i].octaveBox.setBounds(midRow.removeFromLeft(halfW));
-            midRow.removeFromLeft(5);
-            wallGroups[i].orderBox.setBounds(midRow);
+                const float offsetSec = static_cast<float>(deltaBeats / beatsPerSec);
+                const float effGate = computeEffectiveGatePct(ctx.gatePct, ev.glide, ctx.isMonophonic);
+                const float durSec = static_cast<float>((ev.durationBeats / beatsPerSec) * (effGate / 100.0));
 
-            innerCard.removeFromTop(4);
-            auto botRow = innerCard;
-            const int btnW = (botRow.getWidth() - 5) / 2;
-            wallGroups[i].allKeysButton.setBounds(botRow.removeFromLeft(btnW));
-            botRow.removeFromLeft(5);
-            wallGroups[i].triadKeysButton.setBounds(botRow);
+                upcoming[upcomingCount++] = {
+                    ev.midiNote,
+                    ev.velocity,
+                    offsetSec,
+                    std::max(0.02f, durSec),
+                    ev.ratchets,
+                    ev.glide,
+                    ev.accent,
+                    true
+                };
+            }
         }
+
+        std::sort(upcoming.begin(), upcoming.begin() + static_cast<std::ptrdiff_t>(upcomingCount),
+                  [](const UpcomingLensEvent& a, const UpcomingLensEvent& b) {
+                      return a.offsetSeconds < b.offsetSeconds;
+                  });
     }
     else
     {
-        ricochetPanelBounds = {};
+        lookaheadEngine.restoreSimState(ctx.engineState);
+        double stepAccum = ctx.stepAccumulatorBeats;
+        const double dt = 1.0 / 60.0;
+        const double dtBeats = dt * beatsPerSec;
+
+        uint32_t localRng = ctx.engineState.prngState ^ 0xA511E9B3u;
+        auto nextFloat = [&localRng]() noexcept -> float { return xorshift32NextFloat(localRng); };
+
+        const double safeBeatsPerBar = std::max(0.25, ctx.beatsPerBar);
+        double simBeat = ctx.chordBeatPosition;
+
+        for (double t = dt; t <= horizonSec && upcomingCount < kMaxUpcoming; t += dt)
+        {
+            simBeat += (dtBeats / safeBeatsPerBar) * 4.0;
+            lookaheadEngine.stepPhysics(static_cast<float>(dt), ctx.speedMul, ctx.phys);
+            stepAccum += dtBeats * static_cast<double>(ctx.speedMul);
+            const bool clockTick = (stepAccum >= ctx.durationBeats);
+            if (clockTick)
+                stepAccum = std::fmod(stepAccum, ctx.durationBeats);
+
+            const auto trig = lookaheadEngine.evaluateStep(ctx.phys, clockTick);
+            if (!trig.fired)
+                continue;
+
+            const int effBaseOct = juce::jlimit(1, 6, ctx.baseOct + trig.octaveOffset);
+            const int midiNote = cachedChordSnap.quantizeForBeat(
+                trig.pitchNormalized, simBeat, ctx.rootSemi, ctx.scaleType, effBaseOct, ctx.octSpan, ctx.noteCount);
+
+            const auto art = computeNoteArticulation(
+                ctx.baseVel, ctx.velVar, ctx.accentBinary, trig.accentHint, trig.velocityMod,
+                ctx.ratchetMax, ctx.ratchetProb, trig.ratchetHint, trig.glideHint, ctx.glideAmt,
+                ctx.gatePct, ctx.isMonophonic, nextFloat);
+
+            const float durSec = static_cast<float>((ctx.durationBeats / beatsPerSec) * (art.effectiveGatePct / 100.0));
+
+            upcoming[upcomingCount++] = {
+                midiNote,
+                art.velocity,
+                static_cast<float>(t),
+                std::max(0.02f, durSec),
+                art.ratchets,
+                art.glide,
+                trig.accentHint,
+                false
+            };
+        }
     }
 
-    // 3b. Optional Expandable 8/16/32-Bar Chord Progression Grid
-    if (showChordPanel)
+    // Visually choke overlapping bars in Monophonic mode
+    if (ctx.isMonophonic && upcomingCount > 1)
     {
-        auto chordRect = area.removeFromTop(chordPanelH);
-        chordTrackComponent.setBounds(chordRect);
-        area.removeFromTop(gap);
+        for (size_t i = 1; i < upcomingCount; ++i)
+        {
+            auto& prev = upcoming[i - 1];
+            const float gapSec = upcoming[i].offsetSeconds - prev.offsetSeconds;
+            if (gapSec > 0.0f && prev.durationSeconds > gapSec)
+                prev.durationSeconds = std::max(0.015f, gapSec);
+        }
     }
+}
 
-    // 4. Section 1: Clock, Pitch Quantizer & Physics Dynamics
-    auto sec1 = area.removeFromTop(sec1H);
-    sec1Bounds = sec1.toFloat();
-    area.removeFromTop(gap);
+void SEQLensAudioProcessorEditor::pushTelemetryToWebView()
+{
+    if (webView == nullptr)
+        return;
 
-    // Inline Duration / Root / Scale / Follow Chords in Section 1 Header Bar
-    auto sec1Header = sec1.withHeight(30).reduced(10, 3);
-    chordFollowButton.setBounds(sec1Header.removeFromRight(112));
-    sec1Header.removeFromRight(8);
-    scaleCombo.box.setBounds(sec1Header.removeFromRight(136));
-    scaleCombo.label.setBounds(sec1Header.removeFromRight(38));
-    sec1Header.removeFromRight(6);
-    rootCombo.box.setBounds(sec1Header.removeFromRight(58));
-    rootCombo.label.setBounds(sec1Header.removeFromRight(34));
-    sec1Header.removeFromRight(6);
-    durationCombo.box.setBounds(sec1Header.removeFromRight(78));
-    durationCombo.label.setBounds(sec1Header.removeFromRight(52));
+    const auto latestCtx = processorRef.getLookaheadStateBuffer().read();
+    const bool isPlaying = latestCtx.isPlaying;
+    const float dt = 1.0f / 30.0f;
 
-    // 9-Column Control Row inside Section 1
-    auto sec1Body = sec1.withTrimmedTop(34).reduced(8, 4);
-    const int colW = sec1Body.getWidth() / 9;
-
-    syncDawToggle.setBounds(sec1Body.removeFromLeft(colW).reduced(4, 10));
-
-    LabeledKnob* r1Knobs[8] = {
-        &bpmKnob, &speedKnob, &noteCountKnob, &baseOctKnob,
-        &octRangeKnob, &gravityKnob, &frictionKnob, &chaosKnob
-    };
-    for (int i = 0; i < 8; ++i)
+    if (latestCtx.revision != 0 && latestCtx.revision != cachedCtx.revision)
     {
-        auto cell = sec1Body.removeFromLeft(i == 7 ? sec1Body.getWidth() : colW).reduced(3, 0);
-        r1Knobs[i]->label.setBounds(cell.removeFromTop(14));
-        r1Knobs[i]->slider.setBounds(cell);
+        cachedCtx = latestCtx;
+        displaySimTimeSec = latestCtx.simTimeSec;
+        if (isPlaying || lookaheadRefreshCounter == 0)
+            recomputeUpcomingEvents(cachedCtx);
+        lookaheadRefreshCounter = (lookaheadRefreshCounter + 1) % 3;
     }
-
-    // 5. Bottom 2-Column Split (Section 2 Left + Section 3 Right)
-    auto bottomRow = area;
-    const int colGap = 12;
-    const int leftW = static_cast<int>((bottomRow.getWidth() - colGap) * 0.52f);
-    auto sec2 = bottomRow.removeFromLeft(leftW);
-    bottomRow.removeFromLeft(colGap);
-    auto sec3 = bottomRow;
-
-    sec2Bounds = sec2.toFloat();
-    sec3Bounds = sec3.toFloat();
-
-    // Section 2: Articulation & Expression
-    auto sec2Body = sec2.withTrimmedTop(30).reduced(8, 5);
-    auto sec2Bottom = sec2Body.removeFromBottom(36);
-    sec2InnerDividerY = static_cast<float>(sec2Bottom.getY() - 4);
-    sec2Body.removeFromBottom(6);
-
-    LabeledKnob* r2Knobs[5] = { &gateKnob, &velKnob, &velVarKnob, &ratchetProbKnob, &glideKnob };
-    const int k2W = sec2Body.getWidth() / 5;
-    for (int i = 0; i < 5; ++i)
+    else if (isPlaying)
     {
-        auto cell = sec2Body.removeFromLeft(i == 4 ? sec2Body.getWidth() : k2W).reduced(3, 0);
-        r2Knobs[i]->label.setBounds(cell.removeFromTop(14));
-        r2Knobs[i]->slider.setBounds(cell);
+        displaySimTimeSec += static_cast<double>(dt);
+        upcomingElapsedSec += dt;
     }
 
-    auto sec2Controls = sec2Bottom.reduced(4, 4);
-    ratchetCombo.label.setBounds(sec2Controls.removeFromLeft(66));
-    sec2Controls.removeFromLeft(4);
-    ratchetCombo.box.setBounds(sec2Controls.removeFromLeft(116));
-    sec2Controls.removeFromLeft(18);
-    accentToggle.setBounds(sec2Controls.removeFromLeft(155));
+    // Smooth analog VU needle response
+    const float targetVu = processorRef.getVuLevelAtomic().load(std::memory_order_relaxed);
+    smoothedVu = targetVu > smoothedVu
+        ? (smoothedVu + (targetVu - smoothedVu) * 0.55f)
+        : (smoothedVu * 0.88f);
 
-    // Section 3: Evolution, Loop Capture & Boolean Logic
-    auto sec3Body = sec3.withTrimmedTop(30).reduced(8, 5);
-    auto sec3Bottom = sec3Body.removeFromBottom(42);
-    sec3InnerDividerY = static_cast<float>(sec3Bottom.getY() - 4);
-    sec3Body.removeFromBottom(6);
-
-    // Top half of Section 3: Mutation Knob + Looper Window + Freeze Switch + Clear Button
+    // Drain newly emitted MIDI events from the lock-free audio-to-UI FIFO
+    juce::Array<juce::var> newNotesArr;
+    MidiLensEvent ev {};
+    while (processorRef.getMidiVisualFifo().pop(ev))
     {
-        auto mutCell = sec3Body.removeFromLeft(94).reduced(3, 0);
-        mutationKnob.label.setBounds(mutCell.removeFromTop(14));
-        mutationKnob.slider.setBounds(mutCell);
+        juce::DynamicObject::Ptr nObj = new juce::DynamicObject();
+        nObj->setProperty("midiNote",    ev.midiNote);
+        nObj->setProperty("velocity",    ev.velocity);
+        nObj->setProperty("durationSec", static_cast<double>(ev.durationSeconds));
+        nObj->setProperty("ratchets",    ev.ratchets);
+        nObj->setProperty("glide",       ev.glide);
+        nObj->setProperty("accent",      ev.accent);
+        nObj->setProperty("fromLoop",    ev.fromLoop);
+        newNotesArr.add(juce::var(nObj.get()));
     }
-    sec3Body.removeFromLeft(8);
+
+    // Serialize active physics stage snapshot
+    const auto snap = processorRef.getEngineBank().getVisualSnapshot();
+    juce::DynamicObject::Ptr visObj = new juce::DynamicObject();
+    visObj->setProperty("engineIndex",       snap.engineIndex);
+    visObj->setProperty("phase",             static_cast<double>(snap.phase));
+    visObj->setProperty("lissajousPhaseB",   static_cast<double>(snap.lissajousPhaseB));
+    visObj->setProperty("secondaryPhase",    static_cast<double>(snap.secondaryPhase));
+    visObj->setProperty("shiftRegisterBits", static_cast<int>(snap.shiftRegisterBits));
+    visObj->setProperty("regFlipFlash",      static_cast<double>(snap.regFlipFlash));
+    visObj->setProperty("activeIndex",       snap.activeIndex);
+    visObj->setProperty("pendulumAngle1",    static_cast<double>(snap.pendulumAngle1));
+    visObj->setProperty("pendulumAngle2",    static_cast<double>(snap.pendulumAngle2));
+    visObj->setProperty("markovNode",        snap.markovNode);
+    visObj->setProperty("markovTarget",      snap.markovTarget);
+    visObj->setProperty("markovLerp",        static_cast<double>(snap.markovLerp));
+    visObj->setProperty("lastBitA",          snap.lastBitA);
+    visObj->setProperty("lastBitB",          snap.lastBitB);
+    visObj->setProperty("lastLogicOut",      snap.lastLogicOut);
+
+    juce::Array<juce::var> particlesArr;
+    const int pCount = juce::jlimit(0, static_cast<int>(VisualSnapshot::kMaxParticles), snap.particleCount);
+    particlesArr.ensureStorageAllocated(pCount);
+    for (int i = 0; i < pCount; ++i)
     {
-        auto capCell = sec3Body.removeFromLeft(112).withSizeKeepingCentre(112, 42);
-        loopBarsCombo.label.setBounds(capCell.removeFromTop(15));
-        loopBarsCombo.box.setBounds(capCell.reduced(0, 1));
+        const auto& pt = snap.particles[static_cast<size_t>(i)];
+        juce::DynamicObject::Ptr pObj = new juce::DynamicObject();
+        pObj->setProperty("x",      static_cast<double>(pt.x));
+        pObj->setProperty("y",      static_cast<double>(pt.y));
+        pObj->setProperty("vx",     static_cast<double>(pt.vx));
+        pObj->setProperty("vy",     static_cast<double>(pt.vy));
+        pObj->setProperty("energy", static_cast<double>(pt.energy));
+        pObj->setProperty("radius", static_cast<double>(pt.radius));
+        pObj->setProperty("state",  pt.state);
+        particlesArr.add(juce::var(pObj.get()));
     }
-    sec3Body.removeFromLeft(10);
-    loopFreezeToggle.setBounds(sec3Body.removeFromLeft(94).reduced(2, 6));
-    sec3Body.removeFromLeft(8);
-    clearLoopButton.setBounds(sec3Body.removeFromLeft(juce::jmin(84, sec3Body.getWidth())).withSizeKeepingCentre(juce::jmin(84, sec3Body.getWidth()), 28));
+    visObj->setProperty("particles",  particlesArr);
+    visObj->setProperty("cellValues", floatArrayToVar(snap.cellValues));
+    visObj->setProperty("cellFlash",  floatArrayToVar(snap.cellFlash));
+    visObj->setProperty("waveHeight", floatArrayToVar(snap.waveHeight));
+    visObj->setProperty("attractorX", floatArrayToVar(snap.attractorX));
+    visObj->setProperty("attractorY", floatArrayToVar(snap.attractorY));
+    visObj->setProperty("railPos",    floatArrayToVar(snap.railPos));
+    visObj->setProperty("railFlash",  floatArrayToVar(snap.railFlash));
+    visObj->setProperty("gearAngles", floatArrayToVar(snap.gearAngles));
+    visObj->setProperty("gearFlash",  floatArrayToVar(snap.gearFlash));
 
-    // Bottom half of Section 3: Logic, Gate Type, Voicing in 3 clean columns
-    auto placeBottomCombo = [](LabeledCombo& c, juce::Rectangle<int> r) {
-        c.label.setBounds(r.removeFromTop(14));
-        c.box.setBounds(r.reduced(0, 1));
-    };
-    const int c3Gap = 8;
-    const int c3W = (sec3Bottom.getWidth() - c3Gap * 2) / 3;
-    placeBottomCombo(logicModeCombo, sec3Bottom.removeFromLeft(c3W));
-    sec3Bottom.removeFromLeft(c3Gap);
-    placeBottomCombo(gateTypeCombo,  sec3Bottom.removeFromLeft(c3W));
-    sec3Bottom.removeFromLeft(c3Gap);
-    placeBottomCombo(voicingCombo,   sec3Bottom);
+    juce::Array<juce::var> gearPulsesArr;
+    gearPulsesArr.ensureStorageAllocated(3);
+    for (int gp : snap.gearPulses)
+        gearPulsesArr.add(gp);
+    visObj->setProperty("gearPulses", gearPulsesArr);
 
-    // Invalidate cached chassis image so paint() re-renders at the exact display backing scale
-    chassisBgCache = {};
+    if (snap.engineIndex == static_cast<int>(SequencerEngineType::RicochetChamber))
+    {
+        juce::Array<juce::var> wallFlashArr;
+        wallFlashArr.ensureStorageAllocated(4);
+        for (int w = 0; w < 4; ++w)
+            wallFlashArr.add(floatArrayToVar(snap.wallKeyFlash[static_cast<size_t>(w)]));
+        visObj->setProperty("wallKeyFlash", wallFlashArr);
+    }
+
+    // Serialize upcoming predicted MIDI events relative to current playhead
+    juce::Array<juce::var> upcomingArr;
+    upcomingArr.ensureStorageAllocated(static_cast<int>(upcomingCount));
+    for (size_t i = 0; i < upcomingCount; ++i)
+    {
+        const auto& u = upcoming[i];
+        const float remOffset = u.offsetSeconds - upcomingElapsedSec;
+        if (remOffset <= 0.005f)
+            continue;
+        juce::DynamicObject::Ptr uObj = new juce::DynamicObject();
+        uObj->setProperty("midiNote",    u.midiNote);
+        uObj->setProperty("velocity",    u.velocity);
+        uObj->setProperty("offsetSec",   static_cast<double>(remOffset));
+        uObj->setProperty("durationSec", static_cast<double>(u.durationSeconds));
+        uObj->setProperty("ratchets",    u.ratchets);
+        uObj->setProperty("glide",       u.glide);
+        uObj->setProperty("accent",      u.accent);
+        uObj->setProperty("fromLoop",    u.fromLoop);
+        upcomingArr.add(juce::var(uObj.get()));
+    }
+
+    juce::DynamicObject::Ptr root = new juce::DynamicObject();
+    root->setProperty("isPlaying",    isPlaying);
+    root->setProperty("simTimeSec",   displaySimTimeSec);
+    root->setProperty("beatPosition", processorRef.getBeatPositionAtomic().load(std::memory_order_relaxed));
+    root->setProperty("vuLevel",      static_cast<double>(smoothedVu));
+    root->setProperty("loopFrozen",   processorRef.getLoopFrozenAtomic().load(std::memory_order_relaxed));
+    root->setProperty("loopCaptured", processorRef.getCapturedNoteCountAtomic().load(std::memory_order_relaxed));
+    root->setProperty("loopProgress", static_cast<double>(processorRef.getLoopProgressAtomic().load(std::memory_order_relaxed)));
+    root->setProperty("gatePct",      static_cast<double>(cachedCtx.gatePct));
+    root->setProperty("visual",       juce::var(visObj.get()));
+    root->setProperty("newNotes",     newNotesArr);
+    root->setProperty("upcoming",     upcomingArr);
+
+    webView->emitEventIfBrowserIsVisible(juce::Identifier("telemetry"), juce::var(root.get()));
+}
+
+void SEQLensAudioProcessorEditor::handleSetParamFromWeb(const juce::var& payload)
+{
+    if (!payload.isObject())
+        return;
+
+    const juce::String paramId = payload.getProperty("id", {}).toString();
+    if (paramId.isEmpty())
+        return;
+
+    auto* param = processorRef.apvts.getParameter(paramId);
+    if (param == nullptr)
+        return;
+
+    const float realVal = static_cast<float>(static_cast<double>(payload.getProperty("value", 0.0)));
+    const float norm = juce::jlimit(0.0f, 1.0f, param->convertTo0to1(realVal));
+
+    applyingFromWebView.store(true, std::memory_order_relaxed);
+    param->beginChangeGesture();
+    param->setValueNotifyingHost(norm);
+    param->endChangeGesture();
+    applyingFromWebView.store(false, std::memory_order_relaxed);
+}
+
+void SEQLensAudioProcessorEditor::handleSetParamRangeFromWeb(const juce::var& payload)
+{
+    if (!payload.isObject())
+        return;
+
+    const int slotIdx = static_cast<int>(payload.getProperty("slot", -1));
+    if (slotIdx < 0 || slotIdx >= static_cast<int>(RangeParamSlot::Count))
+        return;
+
+    const bool active = static_cast<bool>(payload.getProperty("active", false));
+    const float endVal = static_cast<float>(static_cast<double>(payload.getProperty("endValue", 0.0)));
+
+    float endNorm = 0.5f;
+    if (auto* rp = processorRef.apvts.getParameter(kRangeParamIds[static_cast<size_t>(slotIdx)]))
+        endNorm = juce::jlimit(0.0f, 1.0f, rp->convertTo0to1(endVal));
+
+    processorRef.setParamRange(static_cast<RangeParamSlot>(slotIdx), active, endNorm);
+}
+
+void SEQLensAudioProcessorEditor::handleClearAllRangesFromWeb()
+{
+    for (int i = 0; i < static_cast<int>(RangeParamSlot::Count); ++i)
+        processorRef.setParamRange(static_cast<RangeParamSlot>(i), false, 0.5f);
+}
+
+void SEQLensAudioProcessorEditor::handleSetWallKeyMaskFromWeb(const juce::var& payload)
+{
+    if (!payload.isObject())
+        return;
+
+    const int wallIndex = static_cast<int>(payload.getProperty("wallIndex", -1));
+    const int maskVal = static_cast<int>(payload.getProperty("mask", 0xFFFF));
+    if (wallIndex >= 0 && wallIndex < 4)
+        processorRef.getEngineBank().setWallKeyMask(wallIndex, static_cast<uint16_t>(maskVal & 0xFFFF));
+}
+
+void SEQLensAudioProcessorEditor::handleSetChordsFromWeb(const juce::var& payload)
+{
+    if (!payload.isObject())
+        return;
+
+    ChordTrackSnapshot next = processorRef.getChordTrackBuffer().read();
+    const int totalBars = static_cast<int>(payload.getProperty("totalBars", 8));
+    next.totalBars = (totalBars == 16 || totalBars == 32) ? totalBars : 8;
+    next.enabled = static_cast<bool>(payload.getProperty("enabled", next.enabled));
+    next.chordTonesOnly = static_cast<bool>(payload.getProperty("chordTonesOnly", next.chordTonesOnly));
+    next.count = 0;
+
+    const auto chordsVar = payload.getProperty("chords", {});
+    if (auto* arr = chordsVar.getArray())
+    {
+        for (const auto& item : *arr)
+        {
+            if (next.count >= ChordTrackSnapshot::kMaxChords)
+                break;
+            if (!item.isObject())
+                continue;
+            const juce::String name = item.getProperty("name", "").toString();
+            const int startBar = static_cast<int>(item.getProperty("startBar", 0));
+            const int lengthBars = static_cast<int>(item.getProperty("lengthBars", 1));
+            next.slots[static_cast<size_t>(next.count++)].setFromName(name, startBar, lengthBars);
+        }
+    }
+
+    processorRef.getChordTrackBuffer().publish(next);
+}
+
+void SEQLensAudioProcessorEditor::handleInjectImpulseFromWeb(const juce::var& payload)
+{
+    if (!payload.isObject())
+        return;
+
+    const float nx = juce::jlimit(0.0f, 1.0f, static_cast<float>(static_cast<double>(payload.getProperty("x", 0.5))));
+    const float ny = juce::jlimit(0.0f, 1.0f, static_cast<float>(static_cast<double>(payload.getProperty("y", 0.5))));
+    processorRef.getEngineBank().queueImpulse(nx, ny);
 }
 
 } // namespace dazcorp

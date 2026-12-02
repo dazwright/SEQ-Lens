@@ -614,6 +614,14 @@ void SEQLensAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     auto publishLookahead = [&](bool running, double publishedChordBeat) noexcept
     {
         beatPositionAtomic.store(publishedChordBeat, std::memory_order_relaxed);
+        const double loopWindowBeats = std::max(1.0, loopBarsVal * 4.0);
+        double phaseBeats = std::fmod(internalBeatPosition, loopWindowBeats);
+        if (phaseBeats < 0.0)
+            phaseBeats += loopWindowBeats;
+        loopProgressAtomic.store(static_cast<float>(phaseBeats / loopWindowBeats), std::memory_order_relaxed);
+        capturedNoteCount.store(static_cast<int>(
+            loopBuffer.getIsFrozen() ? loopBuffer.getFrozenEventCount() : loopBuffer.getRecordedHistoryCount()),
+            std::memory_order_relaxed);
         lookaheadPublishAccumSec += blockSeconds;
 
         if (!editorOpen.load(std::memory_order_relaxed))
@@ -783,6 +791,7 @@ void SEQLensAudioProcessor::setStateInformation(const void* data, int sizeInByte
             }
             chordTrackBuffer.readFromXml(*xml);
             apvts.replaceState(juce::ValueTree::fromXml(*xml));
+            hostStateRevision.fetch_add(1, std::memory_order_release);
         }
     }
 }

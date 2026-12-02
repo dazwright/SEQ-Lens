@@ -115,6 +115,9 @@ public:
     std::atomic<float>& getVuLevelAtomic() noexcept { return vuLevel; }
     std::atomic<bool>& getLoopFrozenAtomic() noexcept { return loopFrozenState; }
     std::atomic<double>& getBeatPositionAtomic() noexcept { return beatPositionAtomic; }
+    std::atomic<int>& getCapturedNoteCountAtomic() noexcept { return capturedNoteCount; }
+    std::atomic<float>& getLoopProgressAtomic() noexcept { return loopProgressAtomic; }
+    uint64_t getHostStateRevision() const noexcept { return hostStateRevision.load(std::memory_order_acquire); }
 
     /** Updates or queries a dial's right-drag random range state (UI <-> Audio lock-free). */
     void setParamRange(RangeParamSlot slot, bool active, float endNormalized) noexcept;
@@ -210,6 +213,9 @@ private:
     std::atomic<bool> loopFrozenState { false };
     std::atomic<bool> clearLoopRequested { false };
     std::atomic<double> beatPositionAtomic { 0.0 };
+    std::atomic<int> capturedNoteCount { 0 };
+    std::atomic<float> loopProgressAtomic { 0.0f };
+    std::atomic<uint64_t> hostStateRevision { 0 };
     std::atomic<bool> editorOpen { false };
     std::atomic<bool> forceLookaheadPublish { false };
 

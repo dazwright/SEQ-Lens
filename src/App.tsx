@@ -4,7 +4,7 @@
  * simulation & Web Audio scheduler loop, expandable Follow Chords grid,
  * Ricochet Chamber 4-wall keyboard customizer, and JUCE source export modal.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Code2, Play, RotateCcw, Square } from 'lucide-react';
 import {
   ChordBlock,
@@ -32,11 +32,24 @@ import { ROOT_NAMES, SCALES } from './engine/scales';
 import { buildChordBlocksFromPreset, CHORD_PROGRESSION_PRESETS } from './engine/chords';
 import { applyMonophonicChoke, PhysicsSequencerEngine } from './engine/physicsSequencers';
 import { AnalogSynthAndMidi } from './engine/audioSynth';
+import {
+  applyJuceStateSync,
+  emitToJuce,
+  hasJuceBackend,
+  isJucePluginMode,
+  JuceStateSyncPayload,
+  JuceTelemetryPayload,
+  JuceTelemetryStore,
+  RANGE_SLOT_BY_KEY,
+  sendChordsToJuce,
+  sendParamUpdateToJuce,
+  sendWallPatchToJuce,
+  subscribeFromJuce,
+} from './engine/juceBridge';
 import { RotaryKnob } from './components/RotaryKnob';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { MidiLensCanvas } from './components/MidiLensCanvas';
 import { ChordTrackGrid } from './components/ChordTrackGrid';
-import { CodeExportModal } from './components/CodeExportModal';
 import { ControlTooltip, TooltipSettingsProvider } from './components/ControlTooltip';
 import {
   getDialTooltip,
@@ -44,6 +57,16 @@ import {
   getSwitchAndSelectorTooltips,
   getWallControlTooltips,
 } from './engine/tooltips';
+
+declare const __JUCE_PLUGIN_BUILD__: boolean;
+
+const IS_JUCE_PLUGIN = isJucePluginMode();
+
+/** Lazy-loaded only in Web Studio preview so offline JUCE plugin bundles omit raw C++ sources and installer images. */
+const LazyCodeExportModal =
+  typeof __JUCE_PLUGIN_BUILD__ !== 'undefined' && __JUCE_PLUGIN_BUILD__
+    ? null
+    : React.lazy(() => import('./components/CodeExportModal').then((m) => ({ default: m.CodeExportModal })));
 
 /** O(1) lookup map from progression preset ID to its definition. */
 const CHORD_PRESET_BY_ID = new Map(CHORD_PROGRESSION_PRESETS.map((p) => [p.id, p]));
@@ -78,9 +101,13 @@ export default function App() {
   const [showCodeModal, setShowCodeModal] = useState(false);
   const [tooltipsEnabled, setTooltipsEnabled] = useState<boolean>(readStoredTooltipsEnabled);
 
-  /** Updates the global tooltips toggle and persists the preference in localStorage. */
+  /** Updates the global tooltips toggle and persists the preference in localStorage or JUCE APVTS. */
   const handleToggleTooltips = useCallback((checked: boolean) => {
     setTooltipsEnabled(checked);
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      emitToJuce('setParam', { id: 'showTooltips', value: checked ? 1 : 0 });
+      return;
+    }
     try {
       window.localStorage.setItem(TOOLTIPS_STORAGE_KEY, String(checked));
     } catch {
@@ -96,21 +123,29 @@ export default function App() {
   isPlayingRef.current = isPlaying;
 
   const engineRef = useRef<PhysicsSequencerEngine | null>(null);
-  if (!engineRef.current) {
+  if (!IS_JUCE_PLUGIN && !engineRef.current) {
     engineRef.current = new PhysicsSequencerEngine();
   }
 
   const audioRef = useRef<AnalogSynthAndMidi | null>(null);
-  if (!audioRef.current) {
+  if (!IS_JUCE_PLUGIN && !audioRef.current) {
     audioRef.current = new AnalogSynthAndMidi();
+  }
+
+  const juceTelemetryRef = useRef<JuceTelemetryStore | null>(null);
+  if (IS_JUCE_PLUGIN && !juceTelemetryRef.current) {
+    juceTelemetryRef.current = new JuceTelemetryStore();
   }
 
   /** Rolling ring of recently emitted MIDI note events rendered on the past half of the MIDI Lens. */
   const recentEventsRef = useRef<MidiNoteEvent[]>([]);
 
-  /** Updates a single top-level field on `SeqLensParams`. */
+  /** Updates a single top-level field on `SeqLensParams` and forwards to JUCE APVTS in plugin mode. */
   const updateParam = useCallback(<K extends keyof SeqLensParams>(key: K, value: SeqLensParams[K]) => {
     setParams((prev) => ({ ...prev, [key]: value }));
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      sendParamUpdateToJuce(key, value);
+    }
   }, []);
 
   /** Assigns or clears the secondary random-range endpoint for a right-dragged rotary dial. */
@@ -124,6 +159,13 @@ export default function App() {
       }
       return { ...prev, paramRanges: nextRanges };
     });
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      emitToJuce('setParamRange', {
+        slot: RANGE_SLOT_BY_KEY[key],
+        active: end !== undefined,
+        endValue: end ?? paramsRef.current[key],
+      });
+    }
   }, []);
 
   /** Patches configuration (enabled, octaveOffset, order, activeKeys) on one Ricochet Chamber wall. */
@@ -138,6 +180,9 @@ export default function App() {
         },
       },
     }));
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      sendWallPatchToJuce(wall, patch);
+    }
   }, []);
 
   /** Toggles an individual key on or off when clicked directly on a Ricochet Chamber wall. */
@@ -146,6 +191,9 @@ export default function App() {
       const curr = prev.wallKeyboards[wall];
       const nextKeys = [...curr.activeKeys];
       nextKeys[keyIdx] = !nextKeys[keyIdx];
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendWallPatchToJuce(wall, { activeKeys: nextKeys });
+      }
       return {
         ...prev,
         wallKeyboards: {
@@ -164,6 +212,10 @@ export default function App() {
     setParams((prev) => {
       const nextEnabled = !prev.chordFollowEnabled;
       setChordGridExpanded(nextEnabled);
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendParamUpdateToJuce('chordFollowEnabled', nextEnabled);
+        sendChordsToJuce(prev.chords, prev.chordGridBars, nextEnabled, prev.chordMatchMode);
+      }
       return { ...prev, chordFollowEnabled: nextEnabled };
     });
   }, []);
@@ -173,22 +225,35 @@ export default function App() {
     const preset = CHORD_PRESET_BY_ID.get(presetId);
     if (!preset) return;
     setSelectedChordPresetId(preset.id);
-    setParams((prev) => ({
-      ...prev,
-      chords: buildChordBlocksFromPreset(preset, prev.rootNote, prev.chordGridBars),
-    }));
+    setParams((prev) => {
+      const nextChords = buildChordBlocksFromPreset(preset, prev.rootNote, prev.chordGridBars);
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendChordsToJuce(nextChords, prev.chordGridBars, prev.chordFollowEnabled, prev.chordMatchMode);
+      }
+      return {
+        ...prev,
+        chords: nextChords,
+      };
+    });
   }, []);
 
   /** Updates the global Root note and automatically re-transposes any active progression preset. */
   const handleChangeRootNote = useCallback(
     (nextRoot: number) => {
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendParamUpdateToJuce('rootNote', nextRoot);
+      }
       setParams((prev) => {
         const preset = selectedChordPresetId ? CHORD_PRESET_BY_ID.get(selectedChordPresetId) : undefined;
         if (preset) {
+          const nextChords = buildChordBlocksFromPreset(preset, nextRoot, prev.chordGridBars);
+          if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+            sendChordsToJuce(nextChords, prev.chordGridBars, prev.chordFollowEnabled, prev.chordMatchMode);
+          }
           return {
             ...prev,
             rootNote: nextRoot,
-            chords: buildChordBlocksFromPreset(preset, nextRoot, prev.chordGridBars),
+            chords: nextChords,
           };
         }
         return { ...prev, rootNote: nextRoot };
@@ -200,13 +265,20 @@ export default function App() {
   /** Changes the chord grid length (8, 16, or 32 bars), rebuilding presets or clamping custom chords. */
   const handleChangeChordBars = useCallback(
     (nextBars: ChordGridBars) => {
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendParamUpdateToJuce('chordGridBars', nextBars);
+      }
       setParams((prev) => {
         const preset = selectedChordPresetId ? CHORD_PRESET_BY_ID.get(selectedChordPresetId) : undefined;
         if (preset) {
+          const nextChords = buildChordBlocksFromPreset(preset, prev.rootNote, nextBars);
+          if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+            sendChordsToJuce(nextChords, nextBars, prev.chordFollowEnabled, prev.chordMatchMode);
+          }
           return {
             ...prev,
             chordGridBars: nextBars,
-            chords: buildChordBlocksFromPreset(preset, prev.rootNote, nextBars),
+            chords: nextChords,
           };
         }
         const clampedChords: ChordBlock[] = [];
@@ -217,6 +289,9 @@ export default function App() {
             ...ch,
             lengthBars: Math.max(1, Math.min(ch.lengthBars, maxLen)),
           });
+        }
+        if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+          sendChordsToJuce(clampedChords, nextBars, prev.chordFollowEnabled, prev.chordMatchMode);
         }
         return {
           ...prev,
@@ -231,16 +306,71 @@ export default function App() {
   /** Applies manual chord grid edits and switches the preset dropdown back to Custom. */
   const handleChangeChords = useCallback((nextChords: ChordBlock[]) => {
     setSelectedChordPresetId('');
-    setParams((prev) => ({ ...prev, chords: nextChords }));
+    setParams((prev) => {
+      if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+        sendChordsToJuce(nextChords, prev.chordGridBars, prev.chordFollowEnabled, prev.chordMatchMode);
+      }
+      return { ...prev, chords: nextChords };
+    });
   }, []);
 
-  // Forward monitor volume dial updates to the Web Audio master gain node
+  // Forward monitor volume dial updates to the Web Audio master gain node (web preview only)
   useEffect(() => {
-    audioRef.current?.setMasterVolume(params.masterVolume);
+    if (!IS_JUCE_PLUGIN) {
+      audioRef.current?.setMasterVolume(params.masterVolume);
+    }
   }, [params.masterVolume]);
 
-  // Real-time 60fps simulation + audio scheduler loop
+  // Subscribe to C++ JUCE 8 WebBrowserComponent stateSync and live telemetry when hosted in AU/VST3/Standalone
   useEffect(() => {
+    if (!IS_JUCE_PLUGIN || !hasJuceBackend()) return;
+
+    const unsubState = subscribeFromJuce<JuceStateSyncPayload>('stateSync', (payload) => {
+      setParams((prev) => {
+        const { params: next, showTooltips } = applyJuceStateSync(prev, payload);
+        setTooltipsEnabled(showTooltips);
+        if (next.chordFollowEnabled && !prev.chordFollowEnabled) {
+          setChordGridExpanded(true);
+        }
+        return next;
+      });
+    });
+
+    const unsubTelemetry = subscribeFromJuce<JuceTelemetryPayload>('telemetry', (payload) => {
+      const store = juceTelemetryRef.current;
+      if (!store) return;
+
+      const emitted = store.ingest(payload);
+      if (emitted.length > 0) {
+        const isMono = paramsRef.current.voicingMode === 'monophonic';
+        for (const ev of emitted) {
+          if (isMono && recentEventsRef.current.length > 0) {
+            applyMonophonicChoke(recentEventsRef.current[recentEventsRef.current.length - 1], ev.simTimeSec);
+          }
+          recentEventsRef.current.push(ev);
+        }
+        if (recentEventsRef.current.length > 90) {
+          recentEventsRef.current.splice(0, recentEventsRef.current.length - 90);
+        }
+        setLastEvent(emitted[emitted.length - 1]);
+      }
+
+      setIsPlaying(Boolean(payload.isPlaying));
+      setVuLevel(payload.vuLevel);
+      setPlayheadBeat(payload.beatPosition);
+      setLoopInfo({ captured: payload.loopCaptured, progress: payload.loopProgress });
+    });
+
+    emitToJuce('uiReady', {});
+    return () => {
+      unsubState();
+      unsubTelemetry();
+    };
+  }, []);
+
+  // Real-time 60fps simulation + audio scheduler loop (Web Studio preview only)
+  useEffect(() => {
+    if (IS_JUCE_PLUGIN) return;
     let rafId = 0;
     let lastTime = performance.now();
     let uiSyncAccum = 0;
@@ -330,17 +460,32 @@ export default function App() {
 
   /** Erases the rolling Loop Capture buffer and returns to live generative mode. */
   const handleClearLoopBuffer = () => {
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      emitToJuce('clearLoop', {});
+      updateParam('loopFrozen', false);
+      return;
+    }
     engineRef.current?.clearLoopBuffer();
     updateParam('loopFrozen', false);
   };
 
   // Stable canvas callbacks avoiding unnecessary MidiLensCanvas effect restarts
-  const getSnapshot = useCallback(() => engineRef.current!.getSnapshot(), []);
+  const getSnapshot = useCallback(
+    () => (IS_JUCE_PLUGIN ? juceTelemetryRef.current!.getInterpolatedSnapshot() : engineRef.current!.getSnapshot()),
+    []
+  );
   const getUpcomingEvents = useCallback(
-    (horizonSec: number) => engineRef.current!.getUpcomingEvents(horizonSec, paramsRef.current),
+    (horizonSec: number) =>
+      IS_JUCE_PLUGIN
+        ? juceTelemetryRef.current!.getUpcomingEvents()
+        : engineRef.current!.getUpcomingEvents(horizonSec, paramsRef.current),
     []
   );
   const handleCanvasImpulse = useCallback((nx: number, ny: number, isClick: boolean) => {
+    if (IS_JUCE_PLUGIN && hasJuceBackend()) {
+      emitToJuce('injectImpulse', { x: nx, y: ny });
+      return;
+    }
     engineRef.current?.injectImpulse(paramsRef.current.engine, nx, ny, isClick);
   }, []);
 
@@ -351,8 +496,18 @@ export default function App() {
 
   return (
     <TooltipSettingsProvider enabled={tooltipsEnabled}>
-    <div className="min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3">
-      {/* Discreet Preview-Host Utility Strip (outside the VST/AU hardware faceplate) */}
+    <div
+      onContextMenu={(e) => {
+        if (IS_JUCE_PLUGIN) e.preventDefault();
+      }}
+      className={
+        IS_JUCE_PLUGIN
+          ? 'min-h-screen w-full p-0 flex flex-col items-stretch justify-start bg-[#171513] select-none'
+          : 'min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3'
+      }
+    >
+      {/* Discreet Preview-Host Utility Strip (only rendered in standalone Web Studio preview) */}
+      {!IS_JUCE_PLUGIN && (
       <div className="w-full max-w-[1380px] flex flex-wrap items-center justify-between gap-3 px-2 text-xs text-[#a8a29a]">
         <span className="font-mono-tech text-[11px]">
           Preview Host · Right-click and drag any Clock, Pitch, or Articulation dial to assign a random range
@@ -419,9 +574,16 @@ export default function App() {
           </button>
         </div>
       </div>
+      )}
 
       {/* Main 1970s Stereo Plugin Chassis framed by Oiled Walnut Side Cheeks */}
-      <main className="w-full max-w-[1380px] flex items-stretch rounded-[8px] overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.82)] border border-[#2b241d]">
+      <main
+        className={
+          IS_JUCE_PLUGIN
+            ? 'w-full min-h-screen flex items-stretch overflow-hidden border border-[#2b241d]'
+            : 'w-full max-w-[1380px] flex items-stretch rounded-[8px] overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.82)] border border-[#2b241d]'
+        }
+      >
         {/* Left Oiled Walnut Cheek */}
         <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
 
@@ -1156,19 +1318,21 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Internal Synth Monitor Volume */}
-                <RotaryKnob
-                  label="Monitor Vol"
-                  value={params.masterVolume}
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  defaultValue={0.72}
-                  size="sm"
-                  formatValue={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(v) => updateParam('masterVolume', v)}
-                  tooltip={getDialTooltip('masterVolume', params)}
-                />
+                {/* Internal Synth Monitor Volume (Web Preview only — MIDI FX plugin routes directly to DAW) */}
+                {!IS_JUCE_PLUGIN && (
+                  <RotaryKnob
+                    label="Monitor Vol"
+                    value={params.masterVolume}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    defaultValue={0.72}
+                    size="sm"
+                    formatValue={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(v) => updateParam('masterVolume', v)}
+                    tooltip={getDialTooltip('masterVolume', params)}
+                  />
+                )}
               </div>
 
               {/* Boolean Logic Gates + Gate Types + Poly/Mono Voicing */}
@@ -1252,7 +1416,11 @@ export default function App() {
         <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
       </main>
 
-      <CodeExportModal open={showCodeModal} onClose={() => setShowCodeModal(false)} />
+      {LazyCodeExportModal && showCodeModal && (
+        <Suspense fallback={null}>
+          <LazyCodeExportModal open={showCodeModal} onClose={() => setShowCodeModal(false)} />
+        </Suspense>
+      )}
     </div>
     </TooltipSettingsProvider>
   );

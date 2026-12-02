@@ -292,6 +292,14 @@ public:
     /** Atomically replaces the 16-bit active key mask for a Ricochet Chamber wall. */
     void setWallKeyMask(int wallIndex, uint16_t mask) noexcept;
 
+    /** Atomically reads the 16-bit active key mask for a Ricochet Chamber wall. */
+    uint16_t getWallKeyMask(int wallIndex) const noexcept
+    {
+        if (wallIndex < 0 || wallIndex >= 4)
+            return 0xFFFFu;
+        return wallKeyMasks[static_cast<size_t>(wallIndex)].load(std::memory_order_relaxed);
+    }
+
 private:
     float nextRandFloat() noexcept;
     int nextRandInt(int upperExclusive) noexcept;
