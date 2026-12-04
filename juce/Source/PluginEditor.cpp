@@ -156,7 +156,7 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
 
     setResizable(true, true);
     setResizeLimits(1040, 640, 1600, 1080);
-    setSize(1220, 690);
+    setSize(1220, 720);
 
     startTimerHz(30);
 }

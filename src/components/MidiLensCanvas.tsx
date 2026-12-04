@@ -1,18 +1,16 @@
 /**
- * Dual CRT display bay and analog VU meter panel for the SEQ Lens faceplate.
+ * Dual recessed CRT display bay for the SEQ Lens faceplate.
  * Combines:
  *   1. Interactive Physics Motion Stage (left canvas) — visualizes the active engine
  *      and translates pointer clicks/drags into physics impulses or wall-key toggles.
- *   2. Real-Time MIDI Lens (center canvas) — scrolling piano roll showing past notes
+ *   2. Real-Time MIDI Lens (right canvas) — wide scrolling piano roll showing past notes
  *      (left), center playhead beam, and deterministic lookahead notes (right).
- *   3. Dual Calibrated Analog Panel Meters (right) — MIDI Velocity & MIDI Pitch needles.
  */
 import React, { useEffect, useRef } from 'react';
 import { PhysicsStateSnapshot } from '../engine/physicsSequencers';
 import { MidiNoteEvent, SeqLensParams, SEQUENCER_LIST, SequencerId, WallId } from '../engine/types';
 import { midiToNoteName, quantizeNormalizedPitch } from '../engine/scales';
 import { resolveActiveHarmony } from '../engine/chords';
-import { VuMeter } from './VuMeter';
 import { ControlTooltip } from './ControlTooltip';
 
 /** Per-engine interaction instructions displayed in the physics CRT header and tooltip. */
@@ -68,7 +66,6 @@ interface MidiLensCanvasProps {
   getSnapshot: () => PhysicsStateSnapshot;
   getUpcomingEvents: (horizonSec: number) => MidiNoteEvent[];
   recentEventsRef: React.MutableRefObject<MidiNoteEvent[]>;
-  vuLevel: number;
   lastEvent: MidiNoteEvent | null;
   isPlaying: boolean;
   onCanvasImpulse: (normX: number, normY: number, isClick: boolean) => void;
@@ -76,15 +73,14 @@ interface MidiLensCanvasProps {
 }
 
 /**
- * Renders the recessed CRT viewport housing the live physics visualizer,
- * real-time scrolling MIDI piano-roll lens, and calibrated analog velocity/pitch meters.
+ * Renders the recessed CRT viewport housing the live physics visualizer
+ * and the expanded real-time scrolling MIDI piano-roll lens.
  */
 export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
   params,
   getSnapshot,
   getUpcomingEvents,
   recentEventsRef,
-  vuLevel,
   lastEvent,
   isPlaying,
   onCanvasImpulse,
@@ -155,9 +151,6 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
     onCanvasImpulse(nx, ny, isDown);
   };
 
-  const pitchLevel = lastEvent
-    ? Math.max(0, Math.min(1, (lastEvent.midiNote - 24) / 72))
-    : 0.25;
   const stageHint = STAGE_INTERACTION_HINTS[params.engine];
 
   return (
@@ -219,8 +212,8 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
           </div>
         </div>
 
-        {/* Middle: Real-Time Scrolling MIDI Piano-Roll Lens */}
-        <div className="lg:col-span-4 flex flex-col bg-[#0a0d10] rounded-[4px] border border-[#29313a] overflow-hidden">
+        {/* Right: Expanded Real-Time Scrolling MIDI Piano-Roll Lens */}
+        <div className="lg:col-span-6 flex flex-col bg-[#0a0d10] rounded-[4px] border border-[#29313a] overflow-hidden">
           <div className="flex items-center justify-between px-2.5 py-1 border-b border-[#1d232b] bg-[#0d1115]">
             <span className="font-mono-tech text-[11px] font-semibold text-[#f3b64c] whitespace-nowrap">
               Real-Time MIDI Lens
@@ -236,7 +229,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
 
           <canvas
             ref={rollCanvasRef}
-            width={440}
+            width={620}
             height={250}
             className="w-full h-[204px] block"
           />
@@ -247,41 +240,6 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
             </span>
             <span>DUR {params.duration}</span>
           </div>
-        </div>
-
-        {/* Right: Dual Calibrated 1970s Analog MIDI Panel Meters */}
-        <div className="lg:col-span-2 flex flex-col justify-between gap-2 bg-[#121417] rounded-[4px] border border-[#2c3138] p-2">
-          <VuMeter
-            label="MIDI VEL"
-            level={lastEvent ? Math.max(0, Math.min(1, lastEvent.velocity / 127)) : vuLevel}
-            readout={lastEvent ? `${lastEvent.velocity}/127` : '0/127'}
-            accentStart={96 / 127}
-            ticks={[
-              { position: 0, label: '0', major: true },
-              { position: 0.125 },
-              { position: 0.25, label: '32', major: true },
-              { position: 0.375 },
-              { position: 0.5, label: '64', major: true },
-              { position: 0.625 },
-              { position: 0.75, label: '96', major: true, accentZone: true },
-              { position: 0.875, accentZone: true },
-              { position: 1, label: '127', major: true, accentZone: true },
-            ]}
-          />
-          <VuMeter
-            label="MIDI PITCH"
-            level={pitchLevel}
-            readout={lastEvent ? `${lastEvent.noteName} (#${lastEvent.midiNote})` : '---'}
-            ticks={[
-              { position: 0, label: 'C1', major: true },
-              { position: 1 / 6, label: 'C2', major: true },
-              { position: 2 / 6, label: 'C3', major: true },
-              { position: 3 / 6, label: 'C4', major: true },
-              { position: 4 / 6, label: 'C5', major: true },
-              { position: 5 / 6, label: 'C6', major: true },
-              { position: 1, label: 'C7', major: true },
-            ]}
-          />
         </div>
       </div>
     </div>
@@ -1024,12 +982,12 @@ function drawMidiRoll(
       }
     }
 
-    // Note labels for currently sounding notes & next 4 upcoming notes approaching center
+    // Note labels for currently sounding notes & next 6 upcoming notes approaching center
     if (isCrossingPlayhead) {
       ctx.fillStyle = '#fffbeb';
       ctx.font = '600 9px "IBM Plex Mono"';
       ctx.fillText(ev.noteName, Math.min(w - 24, xEnd + 4), y + 3);
-    } else if (isFuture && deltaSec < 1.15 && upcomingLabeled < 4) {
+    } else if (isFuture && deltaSec < 1.5 && upcomingLabeled < 6) {
       ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
       ctx.font = '500 8.5px "IBM Plex Mono"';
       ctx.fillText(ev.noteName, Math.min(w - 22, xEnd + 3), y + 3);

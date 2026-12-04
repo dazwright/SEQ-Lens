@@ -91,7 +91,6 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
 
   // Throttled UI telemetry synced ~20 Hz from the physics & audio engine
-  const [vuLevel, setVuLevel] = useState(0);
   const [lastEvent, setLastEvent] = useState<MidiNoteEvent | null>(null);
   const [loopInfo, setLoopInfo] = useState({ captured: 0, progress: 0 });
   const [playheadBeat, setPlayheadBeat] = useState(0);
@@ -356,7 +355,6 @@ export default function App() {
       }
 
       setIsPlaying(Boolean(payload.isPlaying));
-      setVuLevel(payload.vuLevel);
       setPlayheadBeat(payload.beatPosition);
       setLoopInfo({ captured: payload.loopCaptured, progress: payload.loopProgress });
     });
@@ -411,12 +409,10 @@ export default function App() {
         setLastEvent(newEvents[newEvents.length - 1]);
       }
 
-      // Sync React HUD telemetry (VU needle, loop progress, chord playhead, sampled range dots) at 20 Hz
+      // Sync React HUD telemetry (loop progress, chord playhead, sampled range dots) at 20 Hz
       uiSyncAccum += dt;
       if (uiSyncAccum >= 0.05) {
         uiSyncAccum = 0;
-        const level = audioRef.current?.sampleVuLevel() ?? 0;
-        setVuLevel(level);
         const snap = eng.getSnapshot();
         setLoopInfo({ captured: snap.capturedCount, progress: snap.loopProgress01 });
         setPlayheadBeat(snap.beatPosition);
@@ -502,7 +498,7 @@ export default function App() {
       }}
       className={
         IS_JUCE_PLUGIN
-          ? 'h-screen w-full overflow-y-auto p-0 flex flex-col items-stretch justify-start bg-[#171513] select-none'
+          ? 'min-h-screen w-full p-0 flex flex-col bg-[#171513] select-none'
           : 'min-h-screen w-full py-3 px-3 sm:px-5 flex flex-col items-center justify-center gap-2.5'
       }
     >
@@ -580,7 +576,7 @@ export default function App() {
       <main
         className={
           IS_JUCE_PLUGIN
-            ? 'w-full min-h-full flex items-stretch overflow-x-hidden border border-[#2b241d]'
+            ? 'w-full flex-1 shrink-0 flex items-stretch border border-[#2b241d]'
             : 'w-full max-w-[1380px] flex items-stretch rounded-[8px] overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.82)] border border-[#2b241d]'
         }
       >
@@ -588,7 +584,7 @@ export default function App() {
         <div className="walnut-cheek w-4 sm:w-6 shrink-0 hidden sm:block" aria-hidden="true" />
 
         {/* Brushed Steel Main Faceplate */}
-        <div className="brushed-steel flex-1 min-w-0 relative px-3.5 sm:px-5 py-2.5 flex flex-col gap-2.5">
+        <div className="brushed-steel flex-1 min-w-0 relative px-5 sm:px-6 pt-3 pb-6 flex flex-col gap-2.5">
           {/* Corner Machined Screws */}
           <span className="chassis-screw absolute top-2 left-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
           <span className="chassis-screw absolute top-2 right-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
@@ -688,13 +684,12 @@ export default function App() {
             </div>
           </header>
 
-          {/* Centerpiece: Recessed CRT Physics & Real-Time MIDI Lens + Calibrated Analog MIDI Meters */}
+          {/* Centerpiece: Recessed CRT Physics Stage & Expanded Real-Time MIDI Lens */}
           <MidiLensCanvas
             params={params}
             getSnapshot={getSnapshot}
             getUpcomingEvents={getUpcomingEvents}
             recentEventsRef={recentEventsRef}
-            vuLevel={vuLevel}
             lastEvent={lastEvent}
             isPlaying={isPlaying}
             onCanvasImpulse={handleCanvasImpulse}
