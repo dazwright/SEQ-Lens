@@ -502,8 +502,8 @@ export default function App() {
       }}
       className={
         IS_JUCE_PLUGIN
-          ? 'min-h-screen w-full p-0 flex flex-col items-stretch justify-start bg-[#171513] select-none'
-          : 'min-h-screen w-full py-4 px-3 sm:px-6 flex flex-col items-center justify-center gap-3'
+          ? 'h-screen w-full overflow-y-auto p-0 flex flex-col items-stretch justify-start bg-[#171513] select-none'
+          : 'min-h-screen w-full py-3 px-3 sm:px-5 flex flex-col items-center justify-center gap-2.5'
       }
     >
       {/* Discreet Preview-Host Utility Strip (only rendered in standalone Web Studio preview) */}
@@ -580,33 +580,33 @@ export default function App() {
       <main
         className={
           IS_JUCE_PLUGIN
-            ? 'w-full min-h-screen flex items-stretch overflow-hidden border border-[#2b241d]'
+            ? 'w-full min-h-full flex items-stretch overflow-x-hidden border border-[#2b241d]'
             : 'w-full max-w-[1380px] flex items-stretch rounded-[8px] overflow-hidden shadow-[0_32px_80px_rgba(0,0,0,0.82)] border border-[#2b241d]'
         }
       >
         {/* Left Oiled Walnut Cheek */}
-        <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
+        <div className="walnut-cheek w-4 sm:w-6 shrink-0 hidden sm:block" aria-hidden="true" />
 
         {/* Brushed Steel Main Faceplate */}
-        <div className="brushed-steel flex-1 min-w-0 relative px-4 sm:px-6 py-4 flex flex-col gap-4">
+        <div className="brushed-steel flex-1 min-w-0 relative px-3.5 sm:px-5 py-2.5 flex flex-col gap-2.5">
           {/* Corner Machined Screws */}
-          <span className="chassis-screw absolute top-2.5 left-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
-          <span className="chassis-screw absolute top-2.5 right-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
-          <span className="chassis-screw absolute bottom-2.5 left-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
-          <span className="chassis-screw absolute bottom-2.5 right-2.5 w-3 h-3 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute top-2 left-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute top-2 right-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute bottom-2 left-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
+          <span className="chassis-screw absolute bottom-2 right-2 w-2.5 h-2.5 rounded-full pointer-events-none" aria-hidden="true" />
 
           {/* Clean Hardware Plugin Top Bar */}
-          <header className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-[#8c929a]">
-            <div className="flex items-baseline gap-3 shrink-0">
-              <h1 className="font-display text-3xl font-bold tracking-[0.06em] text-[#1b1d20] leading-none whitespace-nowrap">
+          <header className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-[#8c929a]">
+            <div className="flex items-baseline gap-2.5 shrink-0">
+              <h1 className="font-display text-2xl font-bold tracking-[0.06em] text-[#1b1d20] leading-none whitespace-nowrap">
                 SEQ LENS
               </h1>
-              <span className="font-mono-tech text-[11px] font-semibold tracking-[0.12em] text-[#494e55] whitespace-nowrap">
+              <span className="font-mono-tech text-[10.5px] font-semibold tracking-[0.12em] text-[#494e55] whitespace-nowrap">
                 DAZ CORP
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <ControlTooltip
                 tooltip={{
                   title: 'Control Tooltips',
@@ -615,7 +615,7 @@ export default function App() {
                   tone: tooltipsEnabled ? 'default' : 'muted',
                 }}
               >
-                <label className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-[3px] hover:bg-black/[0.05] transition-colors cursor-pointer select-none">
+                <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[3px] hover:bg-black/[0.05] transition-colors cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={tooltipsEnabled}
@@ -656,7 +656,7 @@ export default function App() {
                   <select
                     value={params.engine}
                     onChange={(e) => updateParam('engine', e.target.value as SequencerId)}
-                    className="bg-[#17191c] text-[#f3be59] font-mono-tech text-xs font-medium px-3 py-2 rounded-[3px] border border-[#565c64] shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] focus-visible:outline-2 focus-visible:outline-amber-600 min-w-[215px] cursor-pointer"
+                    className="bg-[#17191c] text-[#f3be59] font-mono-tech text-xs font-medium px-2.5 py-1 rounded-[3px] border border-[#565c64] shadow-[inset_0_2px_4px_rgba(0,0,0,0.7)] focus-visible:outline-2 focus-visible:outline-amber-600 min-w-[205px] cursor-pointer"
                   >
                     {SEQUENCER_LIST.map((seq) => (
                       <option key={seq.id} value={seq.id} className="bg-[#1a1c1f] text-[#eceff3]">
@@ -679,7 +679,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => updateParam('paramRanges', {})}
-                    className="px-2.5 py-2 rounded-[3px] bg-[#c0c4ca] hover:bg-[#d0d4da] border border-[#767c84] font-mono-tech text-[10.5px] font-semibold text-[#6c2b06] transition-colors whitespace-nowrap cursor-pointer"
+                    className="px-2.5 py-1 rounded-[3px] bg-[#c0c4ca] hover:bg-[#d0d4da] border border-[#767c84] font-mono-tech text-[10.5px] font-semibold text-[#6c2b06] transition-colors whitespace-nowrap cursor-pointer"
                   >
                     Clear {activeRangeCount} {activeRangeCount === 1 ? 'Range' : 'Ranges'}
                   </button>
@@ -703,17 +703,17 @@ export default function App() {
 
           {/* Ricochet Chamber: Independent 4-Wall Perimeter Keyboard Customizer */}
           {params.engine === 'ricochet-chamber' && (
-            <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#9da3ab]">
-                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+            <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-3.5 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#9da3ab]">
+                <h2 className="font-display text-xs font-bold tracking-[0.1em] text-[#282b2f] uppercase">
                   4-Wall Perimeter Keyboards
                 </h2>
-                <span className="font-mono-tech text-[10px] text-[#4c5158]">
+                <span className="font-mono-tech text-[9.5px] text-[#4c5158]">
                   Click any key on the chamber walls above to mute or enable individual notes
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                 {(
                   [
                     { id: 'top', label: 'Top Wall', accent: 'text-[#9c4c07]' },
@@ -731,7 +731,7 @@ export default function App() {
                   return (
                     <div
                       key={wall.id}
-                      className={`min-w-0 overflow-hidden rounded-[3px] border px-3 py-2.5 flex flex-col gap-2 transition-opacity ${
+                      className={`min-w-0 overflow-hidden rounded-[3px] border px-2.5 py-1.5 flex flex-col gap-1.5 transition-opacity ${
                         cfg.enabled
                           ? 'bg-[#c5c9cf]/75 border-[#8b9199]'
                           : 'bg-[#b7bcc3]/55 border-[#9aa0a8] opacity-65'
@@ -870,26 +870,26 @@ export default function App() {
           )}
 
           {/* Section 1: Clock, Pitch Quantizer & Physics Dynamics */}
-          <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#9da3ab]">
-              <div className="flex items-baseline gap-3">
-                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+          <section className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-3.5 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#9da3ab]">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="font-display text-xs font-bold tracking-[0.1em] text-[#282b2f] uppercase">
                   Clock, Pitch Quantizer & Physics Dynamics
                 </h2>
-                <span className="font-mono-tech text-[10px] text-[#4c5158] hidden md:inline">
+                <span className="font-mono-tech text-[9.5px] text-[#4c5158] hidden lg:inline">
                   Right-drag dial to set random range
                 </span>
               </div>
 
               {/* Inline Scale, Root, Duration & Chord Follow Controls */}
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <ControlTooltip tooltip={ctrlTooltips.duration}>
                   <label className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#31353a]">Duration</span>
+                    <span className="text-[10px] font-semibold text-[#31353a]">Duration</span>
                     <select
                       value={params.duration}
                       onChange={(e) => updateParam('duration', e.target.value as DurationKey)}
-                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-[11px] px-2 py-0.5 rounded-[3px] border border-[#555b63] cursor-pointer"
                     >
                       {DURATION_OPTIONS.map((d) => (
                         <option key={d.key} value={d.key}>
@@ -902,11 +902,11 @@ export default function App() {
 
                 <ControlTooltip tooltip={ctrlTooltips.root}>
                   <label className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#31353a]">Root</span>
+                    <span className="text-[10px] font-semibold text-[#31353a]">Root</span>
                     <select
                       value={params.rootNote}
                       onChange={(e) => handleChangeRootNote(Number(e.target.value))}
-                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-[11px] px-2 py-0.5 rounded-[3px] border border-[#555b63] cursor-pointer"
                     >
                       {ROOT_NAMES.map((r, idx) => (
                         <option key={r} value={idx}>
@@ -919,11 +919,11 @@ export default function App() {
 
                 <ControlTooltip tooltip={ctrlTooltips.scale}>
                   <label className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#31353a]">Scale</span>
+                    <span className="text-[10px] font-semibold text-[#31353a]">Scale</span>
                     <select
                       value={params.scale}
                       onChange={(e) => updateParam('scale', e.target.value as ScaleId)}
-                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-xs px-2 py-1 rounded-[3px] border border-[#555b63] cursor-pointer"
+                      className="bg-[#181a1d] text-[#f3be59] font-mono-tech text-[11px] px-2 py-0.5 rounded-[3px] border border-[#555b63] cursor-pointer"
                     >
                       {SCALES.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -939,7 +939,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleToggleChordFollow}
-                      className={`px-2.5 py-1 rounded-[3px] font-mono-tech text-[11px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-[3px] font-mono-tech text-[10.5px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
                         params.chordFollowEnabled
                           ? 'bg-[#1a1c1f] text-[#f3be59] border-[#b4690e] shadow-[inset_0_1px_4px_rgba(0,0,0,0.65)]'
                           : 'bg-[#c5c9cf] hover:bg-[#d3d7dd] text-[#282b30] border-[#787e86]'
@@ -957,7 +957,7 @@ export default function App() {
                       onClick={() => setChordGridExpanded((v) => !v)}
                       title={tooltipsEnabled ? (chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid') : undefined}
                       aria-label={chordGridExpanded ? 'Collapse Chord Grid' : 'Expand Chord Grid'}
-                      className="p-1 rounded-[3px] bg-[#1a1c1f] hover:bg-[#2a2e34] text-[#f3be59] border border-[#555b63] cursor-pointer"
+                      className="p-0.5 rounded-[3px] bg-[#1a1c1f] hover:bg-[#2a2e34] text-[#f3be59] border border-[#555b63] cursor-pointer"
                     >
                       {chordGridExpanded ? (
                         <ChevronUp className="w-3.5 h-3.5" />
@@ -970,7 +970,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-3 items-center justify-items-center">
+            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 items-center justify-items-center">
               <ToggleSwitch
                 label="DAW Sync"
                 checked={params.syncToDaw}
@@ -1110,19 +1110,19 @@ export default function App() {
           </section>
 
           {/* Bottom Split: Section 2 (Articulation & Expression) + Section 3 (Evolution, Loop Capture & Logic) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
             {/* Section 2: Articulation & Expression */}
-            <section className="xl:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 pb-2 mb-3 border-b border-[#9da3ab]">
-                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+            <section className="lg:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-3.5 py-2 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#9da3ab]">
+                <h2 className="font-display text-xs font-bold tracking-[0.1em] text-[#282b2f] uppercase">
                   Articulation & Expression
                 </h2>
-                <span className="font-mono-tech text-[10px] text-[#454a52]">
-                  Right-drag dial for random range · &gt;100% Gate = legato
+                <span className="font-mono-tech text-[9.5px] text-[#454a52]">
+                  Right-drag for range · &gt;100% Gate = legato
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 items-center justify-items-center">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 items-center justify-items-center">
                 <RotaryKnob
                   label="Gate Length"
                   value={params.gateLengthPct}
@@ -1194,11 +1194,11 @@ export default function App() {
                 />
               </div>
 
-              <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-3">
+              <div className="mt-2 pt-1.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2">
                 {/* Ratchet Multiplier Selector */}
                 <ControlTooltip tooltip={ctrlTooltips.ratchets}>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
+                    <span className="text-[10px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
                       Ratchets
                     </span>
                     <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
@@ -1207,7 +1207,7 @@ export default function App() {
                           key={r}
                           type="button"
                           onClick={() => updateParam('ratchetCount', r)}
-                          className={`px-2.5 py-1 text-[11px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
                             params.ratchetCount === r
                               ? 'bg-[#1a1c1f] text-[#f3b64c]'
                               : 'text-[#282b30] hover:bg-[#b8bec5]'
@@ -1233,17 +1233,17 @@ export default function App() {
             </section>
 
             {/* Section 3: Evolution, Loop Capture & Boolean Logic */}
-            <section className="xl:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 pb-2 mb-3 border-b border-[#9da3ab]">
-                <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase">
+            <section className="lg:col-span-6 brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-3.5 py-2 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#9da3ab]">
+                <h2 className="font-display text-xs font-bold tracking-[0.1em] text-[#282b2f] uppercase">
                   Evolution, Loop Capture & Boolean Logic
                 </h2>
-                <span className="font-mono-tech text-[10.5px] text-[#454a52]">
+                <span className="font-mono-tech text-[10px] text-[#454a52]">
                   Buffer: {loopInfo.captured} notes
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center justify-between gap-3">
                 <RotaryKnob
                   label="Mutation Rate"
                   value={params.mutationRate}
@@ -1257,7 +1257,7 @@ export default function App() {
                 />
 
                 {/* Loop Capture Freeze Controls */}
-                <div className="flex flex-col gap-2 flex-1 min-w-[205px]">
+                <div className="flex flex-col gap-1.5 flex-1 min-w-[185px]">
                   <ControlTooltip tooltip={ctrlTooltips.looperWindow} className="w-full">
                     <div className="flex items-center justify-between gap-2 w-full">
                       <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#2a2c2f]">
@@ -1292,12 +1292,12 @@ export default function App() {
                     />
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <ControlTooltip tooltip={ctrlTooltips.freezeCapture} className="flex-1">
                       <button
                         type="button"
                         onClick={() => updateParam('loopFrozen', !params.loopFrozen)}
-                        className={`w-full py-1.5 px-3 rounded-[3px] text-[11px] font-mono-tech font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                        className={`w-full py-1 px-2.5 rounded-[3px] text-[10.5px] font-mono-tech font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
                           params.loopFrozen
                             ? 'bg-[#1d4ed8] text-white border-[#1e3a8a]'
                             : 'bg-[#cfd3d9] hover:bg-[#dde0e5] text-[#1d2024] border-[#737981]'
@@ -1310,7 +1310,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleClearLoopBuffer}
-                        className="py-1.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech font-semibold bg-[#c2c6cc] hover:bg-[#d1d5db] text-[#282b30] border border-[#787e86] transition-colors whitespace-nowrap cursor-pointer"
+                        className="py-1 px-2 rounded-[3px] text-[10.5px] font-mono-tech font-semibold bg-[#c2c6cc] hover:bg-[#d1d5db] text-[#282b30] border border-[#787e86] transition-colors whitespace-nowrap cursor-pointer"
                       >
                         Clear
                       </button>
@@ -1336,17 +1336,17 @@ export default function App() {
               </div>
 
               {/* Boolean Logic Gates + Gate Types + Poly/Mono Voicing */}
-              <div className="mt-3 pt-2.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="mt-2 pt-1.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-1.5">
                 <ControlTooltip tooltip={ctrlTooltips.logicMode}>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Logic</span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-semibold text-[#2a2c2f]">Logic</span>
                     <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
                       {(['OFF', 'AND', 'OR', 'XOR'] as LogicGateMode[]).map((mode) => (
                         <button
                           key={mode}
                           type="button"
                           onClick={() => updateParam('logicMode', mode)}
-                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          className={`px-1.5 py-0.5 text-[10px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
                             params.logicMode === mode
                               ? 'bg-[#1a1c1f] text-[#f3b64c]'
                               : 'text-[#282b30] hover:bg-[#b8bec5]'
@@ -1360,15 +1360,15 @@ export default function App() {
                 </ControlTooltip>
 
                 <ControlTooltip tooltip={ctrlTooltips.gateType}>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Gate Type</span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-semibold text-[#2a2c2f]">Gate</span>
                     <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
                       {(['Single', 'Multiple', 'Hold'] as GateTriggerType[]).map((gt) => (
                         <button
                           key={gt}
                           type="button"
                           onClick={() => updateParam('gateType', gt)}
-                          className={`px-2 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          className={`px-1.5 py-0.5 text-[10px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
                             params.gateType === gt
                               ? 'bg-[#1a1c1f] text-[#f3b64c]'
                               : 'text-[#282b30] hover:bg-[#b8bec5]'
@@ -1382,8 +1382,8 @@ export default function App() {
                 </ControlTooltip>
 
                 <ControlTooltip tooltip={ctrlTooltips.voicingMode}>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-semibold text-[#2a2c2f]">Voicing</span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-semibold text-[#2a2c2f]">Voice</span>
                     <div className="flex items-center bg-[#a8aeb5] p-0.5 rounded-[3px] border border-[#7a8088]">
                       {(
                         [
@@ -1395,7 +1395,7 @@ export default function App() {
                           key={vm.id}
                           type="button"
                           onClick={() => updateParam('voicingMode', vm.id)}
-                          className={`px-2.5 py-0.5 text-[10.5px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
+                          className={`px-2 py-0.5 text-[10px] font-mono-tech font-semibold rounded-[2px] transition-colors cursor-pointer ${
                             params.voicingMode === vm.id
                               ? 'bg-[#1a1c1f] text-[#f3b64c]'
                               : 'text-[#282b30] hover:bg-[#b8bec5]'
@@ -1413,7 +1413,7 @@ export default function App() {
         </div>
 
         {/* Right Oiled Walnut Cheek */}
-        <div className="walnut-cheek w-5 sm:w-7 shrink-0 hidden sm:block" aria-hidden="true" />
+        <div className="walnut-cheek w-4 sm:w-6 shrink-0 hidden sm:block" aria-hidden="true" />
       </main>
 
       {LazyCodeExportModal && showCodeModal && (

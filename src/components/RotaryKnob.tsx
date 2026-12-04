@@ -93,12 +93,12 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   const loDeg = START_DEG + loNorm * (END_DEG - START_DEG);
   const hiDeg = START_DEG + hiNorm * (END_DEG - START_DEG);
 
-  const diameter = size === 'lg' ? 62 : size === 'sm' ? 44 : 52;
-  const ringSize = diameter + 26;
+  const diameter = size === 'lg' ? 52 : size === 'sm' ? 36 : 42;
+  const ringSize = diameter + 20;
   const center = ringSize / 2;
-  const rangeArcR = diameter / 2 + 5.5;
-  const tickInner = diameter / 2 + 4.5;
-  const tickOuter = diameter / 2 + 9.5;
+  const rangeArcR = diameter / 2 + 4.5;
+  const tickInner = diameter / 2 + 3.5;
+  const tickOuter = diameter / 2 + 7.5;
 
   /** Clamps and quantizes raw drag/scroll input to the configured step increment. */
   const snapValue = (raw: number) => {
@@ -254,12 +254,12 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
   return (
     <ControlTooltip tooltip={resolvedTooltip}>
       <div
-        className={`flex flex-col items-center select-none gap-1 transition-opacity duration-150 ${
+        className={`flex flex-col items-center select-none gap-0.5 transition-opacity duration-150 ${
           disabled ? 'opacity-35 grayscale' : ''
         }`}
       >
         <span
-          className={`text-[10.5px] font-semibold tracking-[0.06em] whitespace-nowrap ${
+          className={`text-[10px] font-semibold tracking-[0.05em] leading-tight whitespace-nowrap ${
             disabled ? 'text-[#5b6067]' : 'text-[#2a2c2f]'
           }`}
         >
@@ -391,7 +391,7 @@ export const RotaryKnob: React.FC<RotaryKnobProps> = ({
         </div>
 
         <span
-          className={`font-mono-tech text-[10.5px] font-medium px-1.5 py-0.5 rounded-[2px] border min-w-[58px] text-center leading-none whitespace-nowrap ${
+          className={`font-mono-tech text-[10px] font-medium px-1.5 py-[2px] rounded-[2px] border min-w-[54px] text-center leading-none whitespace-nowrap ${
             disabled
               ? 'text-[#5d626a] bg-[#b8bdc3]/45 border-[#8e949c]/40'
               : hasRange

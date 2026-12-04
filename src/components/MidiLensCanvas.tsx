@@ -161,16 +161,16 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
   const stageHint = STAGE_INTERACTION_HINTS[params.engine];
 
   return (
-    <div className="crt-bezel rounded-[6px] p-3 border border-[#4a4f57]">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+    <div className="crt-bezel rounded-[6px] p-2 border border-[#4a4f57]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
         {/* Left: Interactive Physics Motion Stage */}
         <div className="lg:col-span-6 flex flex-col bg-[#08100d] rounded-[4px] border border-[#243931] overflow-hidden relative">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#1b2e26] bg-[#0a1410] gap-2">
+          <div className="flex items-center justify-between px-2.5 py-1 border-b border-[#1b2e26] bg-[#0a1410] gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-mono-tech text-[11px] font-semibold text-[#f3b64c] truncate">
                 {engineMeta.name}
               </span>
-              <span className="text-[10.5px] text-[#7ca896] truncate hidden sm:inline">
+              <span className="text-[10px] text-[#7ca896] truncate hidden sm:inline">
                 {engineMeta.physicsModel}
               </span>
             </div>
@@ -181,7 +181,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
               }}
               className="shrink-0"
             >
-              <span className="font-mono-tech text-[10px] text-[#8dc2ac] whitespace-nowrap cursor-help">
+              <span className="font-mono-tech text-[9.5px] text-[#8dc2ac] whitespace-nowrap cursor-help">
                 {stageHint.short}
               </span>
             </ControlTooltip>
@@ -200,11 +200,11 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
             }}
             onPointerUp={() => (pointerDownRef.current = false)}
             onPointerLeave={() => (pointerDownRef.current = false)}
-            className="w-full h-[228px] block cursor-crosshair touch-none"
+            className="w-full h-[204px] block cursor-crosshair touch-none"
           />
 
           {/* Bottom Logic & Loop Readout Bar */}
-          <div className="flex items-center justify-between px-3 py-1 border-t border-[#1b2e26] bg-[#0a1410] font-mono-tech text-[10px] text-[#8bb8a6] gap-2">
+          <div className="flex items-center justify-between px-2.5 py-0.5 border-t border-[#1b2e26] bg-[#0a1410] font-mono-tech text-[9.5px] text-[#8bb8a6] gap-2">
             <span className="truncate">
               LOGIC {params.logicMode} · GATE {params.gateType}
               {params.chordFollowEnabled ? ` · CHORD FOLLOW (${params.chordGridBars}B)` : ''}
@@ -221,11 +221,11 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
 
         {/* Middle: Real-Time Scrolling MIDI Piano-Roll Lens */}
         <div className="lg:col-span-4 flex flex-col bg-[#0a0d10] rounded-[4px] border border-[#29313a] overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#1d232b] bg-[#0d1115]">
+          <div className="flex items-center justify-between px-2.5 py-1 border-b border-[#1d232b] bg-[#0d1115]">
             <span className="font-mono-tech text-[11px] font-semibold text-[#f3b64c] whitespace-nowrap">
               Real-Time MIDI Lens
             </span>
-            <span className="font-mono-tech text-[10.5px] text-[#cfd6de] whitespace-nowrap">
+            <span className="font-mono-tech text-[10px] text-[#cfd6de] whitespace-nowrap">
               {lastEvent
                 ? `${lastEvent.noteName} · VEL ${lastEvent.velocity}${
                     lastEvent.ratchets > 1 ? ` · ${lastEvent.ratchets}x` : ''
@@ -238,10 +238,10 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
             ref={rollCanvasRef}
             width={440}
             height={250}
-            className="w-full h-[228px] block"
+            className="w-full h-[204px] block"
           />
 
-          <div className="flex items-center justify-between px-3 py-1 border-t border-[#1d232b] bg-[#0d1115] font-mono-tech text-[10px] text-[#909ca8]">
+          <div className="flex items-center justify-between px-2.5 py-0.5 border-t border-[#1d232b] bg-[#0d1115] font-mono-tech text-[9.5px] text-[#909ca8]">
             <span>
               GATE {Math.round(params.gateLengthPct)}% {params.gateLengthPct > 100 ? '(LEGATO)' : ''}
             </span>
@@ -250,7 +250,7 @@ export const MidiLensCanvas: React.FC<MidiLensCanvasProps> = ({
         </div>
 
         {/* Right: Dual Calibrated 1970s Analog MIDI Panel Meters */}
-        <div className="lg:col-span-2 flex flex-col justify-center gap-3 bg-[#121417] rounded-[4px] border border-[#2c3138] p-2.5">
+        <div className="lg:col-span-2 flex flex-col justify-between gap-2 bg-[#121417] rounded-[4px] border border-[#2c3138] p-2">
           <VuMeter
             label="MIDI VEL"
             level={lastEvent ? Math.max(0, Math.min(1, lastEvent.velocity / 127)) : vuLevel}

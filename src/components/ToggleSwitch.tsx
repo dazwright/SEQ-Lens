@@ -25,8 +25,8 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
 }) => {
   return (
     <ControlTooltip tooltip={tooltip}>
-      <div className="flex flex-col items-center gap-1.5 select-none">
-        <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[#2a2c2f] whitespace-nowrap">
+      <div className="flex flex-col items-center gap-1 select-none">
+        <span className="text-[10px] font-semibold tracking-[0.05em] leading-tight text-[#2a2c2f] whitespace-nowrap">
           {label}
         </span>
         <button
@@ -34,7 +34,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
           role="switch"
           aria-checked={checked}
           onClick={() => onChange(!checked)}
-          className="group relative flex items-center gap-2 px-2 py-1.5 rounded-[3px] bg-[#b9bec4] border border-[#7c828a] shadow-[inset_0_1px_2px_rgba(0,0,0,0.22),0_1px_0_rgba(255,255,255,0.65)] focus-visible:outline-2 focus-visible:outline-amber-600 cursor-pointer"
+          className="group relative flex items-center gap-1.5 px-2 py-1 rounded-[3px] bg-[#b9bec4] border border-[#7c828a] shadow-[inset_0_1px_2px_rgba(0,0,0,0.22),0_1px_0_rgba(255,255,255,0.65)] focus-visible:outline-2 focus-visible:outline-amber-600 cursor-pointer"
         >
           {/* Chrome toggle housing */}
           <span className="relative w-8 h-4 rounded-[2px] bg-[#26292d] border border-[#5a6068] shadow-[inset_0_2px_4px_rgba(0,0,0,0.85)] flex items-center">

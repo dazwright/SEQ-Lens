@@ -155,8 +155,8 @@ SEQLensAudioProcessorEditor::SEQLensAudioProcessorEditor(SEQLensAudioProcessor& 
     webView->goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 
     setResizable(true, true);
-    setResizeLimits(980, 680, 1600, 1180);
-    setSize(1280, 820);
+    setResizeLimits(1040, 640, 1600, 1080);
+    setSize(1220, 690);
 
     startTimerHz(30);
 }

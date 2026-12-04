@@ -346,12 +346,12 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
       onKeyDown={handleGridKeyDown}
       tabIndex={0}
       aria-label="Chord Progression Grid"
-      className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/70"
+      className="brushed-steel-recessed rounded-[4px] border border-[#8c929a] px-3.5 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/70"
     >
       {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#9da3ab]">
-        <div className="flex flex-wrap items-baseline gap-3 min-w-0">
-          <h2 className="font-display text-sm font-bold tracking-[0.1em] text-[#282b2f] uppercase whitespace-nowrap">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 mb-2 border-b border-[#9da3ab]">
+        <div className="flex flex-wrap items-baseline gap-2.5 min-w-0">
+          <h2 className="font-display text-xs font-bold tracking-[0.1em] text-[#282b2f] uppercase whitespace-nowrap">
             Chord Progression Grid
           </h2>
           <span className="font-mono-tech text-[10.5px] text-[#35393f] whitespace-nowrap">
@@ -525,7 +525,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
           {/* Interactive Chord Track Lane */}
           <div
             ref={trackRef}
-            className="relative h-[68px] bg-[#0b0e11] border border-[#3b414a] rounded-b-[3px] overflow-hidden select-none"
+            className="relative h-[52px] bg-[#0b0e11] border border-[#3b414a] rounded-b-[3px] overflow-hidden select-none"
           >
             {/* Clickable Empty Bar Cells */}
             <div
@@ -682,7 +682,7 @@ export const ChordTrackGrid: React.FC<ChordTrackGridProps> = ({
       </div>
 
       {/* Bottom Quick-Edit & Instructions Strip */}
-      <div className="mt-2.5 pt-2 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2.5">
+      <div className="mt-1.5 pt-1.5 border-t border-[#9da3ab] flex flex-wrap items-center justify-between gap-2">
         {selectedChord ? (
           <div className="flex flex-wrap items-center gap-2.5">
             <label className="flex items-center gap-1.5">

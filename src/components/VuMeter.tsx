@@ -70,7 +70,7 @@ export const VuMeter: React.FC<VuMeterProps> = ({
   const innerArcPath = describeArc(CX, CY, INNER_ARC_R, START_ANGLE, END_ANGLE);
 
   return (
-    <div className="vu-window relative rounded-[4px] border border-[#4c381f] overflow-hidden flex flex-col justify-between px-2 pt-1.5 pb-1.5 h-[96px] select-none">
+    <div className="vu-window relative rounded-[4px] border border-[#4c381f] overflow-hidden flex flex-col justify-between px-2 pt-1 pb-1 h-[106px] select-none">
       {/* Subtle vintage glass reflection */}
       <div
         className="absolute inset-x-0 top-0 h-5 pointer-events-none"
@@ -79,7 +79,7 @@ export const VuMeter: React.FC<VuMeterProps> = ({
         }}
       />
 
-      <svg viewBox="0 0 160 88" className="w-full h-[68px] block">
+      <svg viewBox="0 0 160 88" className="w-full h-[78px] block">
         {/* Inner Hairline Reference Arc */}
         <path
           d={innerArcPath}
